@@ -14,6 +14,9 @@ function App() {
   // OUR ON/OFF SWITCH: Remembers whether the cart review drawer is open (true) or closed (false)
   const [isCartOpen, setIsCartOpen] = useState(false);
 
+  // RECEIPT SPINDLE: Remembers completed sales during this session
+  const [transactions, setTransactions] = useState([]);
+
   const addToCart = (product) => {
     // Action 1: Write down the clicked product on our temporary sticky note memory
     setLastItemAdded(product);
@@ -356,13 +359,36 @@ function App() {
             <button
               disabled={cart.length === 0}
               onClick={() => {
-                alert(`Transaction Confirmed! Total: $${cartTotal.toFixed(2)}`);
+                //Build a permanet style receipt snapshot before emptying the cart
+                const receipt = {
+                  transactionId: `TXN-${Date.now()}`,
+                  items: cart.map((item) => ({ ...item })),
+                  total: cartTotal,
+                  timestamp: new Date().toISOString()
+                };
+
+                // Add the new receipt to the transactions receipt spindle
+                setTransactions((prevReceipts) => [
+                  ...prevReceipts, receipt]);
+
+                //Print it to the browser console so we can inspect it later
+
+                console.log("Saved Receipt:", receipt);
+
+                alert(
+                  `Transaction ${receipt.transactionId} Confirmed! Total: $${cartTotal.toFixed(2)}`
+                );
+
                 setCart([]);
                 setLastItemAdded(null);
                 setIsCartOpen(false);
               }}
               className="w-full py-4 bg-emerald-600 disabled:bg-slate-800 disabled:text-slate-600 hover:bg-emerald-500 text-white font-black text-base uppercase tracking-wider rounded-2xl shadow-2xl active:scale-95 transition-transform"
             >
+
+
+
+
               Confirm Transaction
             </button>
           </div>
