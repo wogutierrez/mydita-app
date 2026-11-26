@@ -1,7 +1,29 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import "./App.css";
+// Connect our local IndexedDB filing cabinet so App.jsx can read and save data later
+import { db } from "./db";
+import { seedDatabase } from "./seed";
 
 function App() {
+  // Run once when the app opens so Dexie creates/opens MyditaPOSDB in IndexedDB
+  useEffect(() => {
+    async function initLocalDb() {
+      try {
+        await db.open();
+        await seedDatabase();
+
+        const shopsFromDb = await db.shops.toArray();
+        if (shopsFromDb.length > 0) {
+          setActiveShop(shopsFromDb[0]);
+        }
+
+        console.log("IndexedDB ready and seeded");
+      } catch (err) {
+        console.error("IndexedDB init/seed error:", err);
+      }
+    }
+    initLocalDb();
+  }, []);
   const [count, setCount] = useState(0);
   // Our notepad that remembers if we see "CATEGORIES" or "PRODUCTS"
   const [currentView, setCurrentView] = useState("CATEGORIES");
@@ -17,6 +39,9 @@ function App() {
   // RECEIPT SPINDLE: Remembers completed sales during this session
   const [transactions, setTransactions] = useState([]);
 
+  //ACTIVE SHOP FOLDER: Holds the current shop record read from idexedDB
+  const [activeShop, setActiveShop] = useState(null);
+
   const addToCart = (product) => {
     // Action 1: Write down the clicked product on our temporary sticky note memory
     setLastItemAdded(product);
@@ -29,7 +54,7 @@ function App() {
         return currentCart.map((item) =>
           item.id === product.id
             ? { ...item, quantity: item.quantity + 1 }
-            : item
+            : item,
         );
       } else {
         // If it's brand new, keep all existing items and add the new product with a starting quantity of 1
@@ -40,7 +65,7 @@ function App() {
 
   const cartTotal = cart.reduce(
     (total, item) => total + item.price * item.quantity,
-    0
+    0,
   );
 
   // THE SMART SUBTRACTOR: Reduces item count by 1, or removes it completely if quantity hits 0
@@ -66,6 +91,9 @@ function App() {
       {/* 1. HEADER CONTROL LAYER: Fixed tight height */}
       <header className="h-12 bg-slate-800 border-b border-slate-700 flex items-center justify-between px-4 shrink-0">
         <h1 className="font-bold text-base tracking-wide">Mydita POS</h1>
+        <span className="text-[11px] text-slate-300 truncate max-w-[140px]">
+          {activeShop?.name ?? "Loading..."}
+        </span>
         <div className="flex items-center gap-2">
           <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse"></span>
           <span className="text-[10px] text-slate-400 font-medium">
@@ -123,7 +151,7 @@ function App() {
             {(currentView === "CATEGORIES"
               ? CATEGORIES
               : PRODUCTS.filter(
-                  (product) => product.category === selectedCategory
+                  (product) => product.category === selectedCategory,
                 )
             )
               .slice(0, 9)
@@ -358,25 +386,25 @@ function App() {
 
             <button
               disabled={cart.length === 0}
-              onClick={() => {
-                //Build a permanet style receipt snapshot before emptying the cart
+              onClick={async () => {
+                // Build a permanent-style receipt snapshot before emptying the cart
                 const receipt = {
+                  shopId: activeShop?.shopId ?? "shop_local_01",
                   transactionId: `TXN-${Date.now()}`,
                   items: cart.map((item) => ({ ...item })),
                   total: cartTotal,
-                  timestamp: new Date().toISOString()
+                  timestamp: new Date().toISOString(),
                 };
 
-                // Add the new receipt to the transactions receipt spindle
-                setTransactions((prevReceipts) => [
-                  ...prevReceipts, receipt]);
+                // Save the receipt permanently into the "sales" drawer in IndexedDB
+                await db.sales.add(receipt);
 
-                //Print it to the browser console so we can inspect it later
-
-                console.log("Saved Receipt:", receipt);
+                // Add the new receipt to the session receipt spindle and log it
+                setTransactions((prevReceipts) => [...prevReceipts, receipt]);
+                console.log("Saved Receipt to IndexedDB:", receipt);
 
                 alert(
-                  `Transaction ${receipt.transactionId} Confirmed! Total: $${cartTotal.toFixed(2)}`
+                  `Transaction ${receipt.transactionId} Confirmed! Total: $${cartTotal.toFixed(2)}`,
                 );
 
                 setCart([]);
@@ -385,10 +413,6 @@ function App() {
               }}
               className="w-full py-4 bg-emerald-600 disabled:bg-slate-800 disabled:text-slate-600 hover:bg-emerald-500 text-white font-black text-base uppercase tracking-wider rounded-2xl shadow-2xl active:scale-95 transition-transform"
             >
-
-
-
-
               Confirm Transaction
             </button>
           </div>
@@ -406,43 +430,43 @@ const PRODUCTS = [
     name: "Water Bottle",
     price: 1.0,
     category: "Drinks",
-    color: "bg-blue-600"
+    color: "bg-blue-600",
   },
   {
     id: "p2",
     name: "Coca-Cola",
     price: 1.5,
     category: "Drinks",
-    color: "bg-red-600"
+    color: "bg-red-600",
   },
   {
     id: "p3",
     name: "Potato Chips",
     price: 2.0,
     category: "Snacks & Sweets",
-    color: "bg-amber-600"
+    color: "bg-amber-600",
   },
   {
     id: "p4",
     name: "Chocolate Bar",
     price: 2.5,
     category: "Snacks & Sweets",
-    color: "bg-yellow-600 text-slate-900"
+    color: "bg-yellow-600 text-slate-900",
   },
   {
     id: "p5",
     name: "Fresh Bread",
     price: 1.2,
     category: "Bakery",
-    color: "bg-orange-600"
+    color: "bg-orange-600",
   },
   {
     id: "p6",
     name: "Empanada",
     price: 1.75,
     category: "Bakery",
-    color: "bg-amber-700"
-  }
+    color: "bg-amber-700",
+  },
 ];
 
 const CATEGORIES = [
@@ -453,13 +477,13 @@ const CATEGORIES = [
   {
     id: "cat5",
     name: "Cooking & Dairy",
-    color: "bg-yellow-600 text-slate-900"
+    color: "bg-yellow-600 text-slate-900",
   },
   { id: "cat6", name: "Canned Goods", color: "bg-teal-600" },
   { id: "cat7", name: "Prepared Food", color: "bg-rose-600" },
   { id: "cat8", name: "Meat & Fish", color: "bg-red-600" },
   { id: "cat9", name: "Home & Cleaning", color: "bg-purple-600" },
-  { id: "cat10", name: "Personal Care", color: "bg-pink-600" }
+  { id: "cat10", name: "Personal Care", color: "bg-pink-600" },
 ];
 
 export default App;
