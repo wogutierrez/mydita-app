@@ -17,6 +17,9 @@ function App() {
           setActiveShop(shopsFromDb[0]);
         }
 
+        const savedSales = await db.sales.toArray();
+        setTransactions(savedSales);
+
         console.log("IndexedDB ready and seeded");
       } catch (err) {
         console.error("IndexedDB init/seed error:", err);
@@ -24,6 +27,38 @@ function App() {
     }
     initLocalDb();
   }, []);
+
+  // MAINTENANCE ESCAPE: Clears recorded sales from IndexedDB after confirmation
+  const handleClearSales = async () => {
+    const confirmed = window.confirm(
+      "Clear all recorded sales from this device? Shop and product data will stay intact.",
+    );
+    if (!confirmed) return;
+
+    await db.sales.clear();
+    setTransactions([]);
+    console.log("Cleared all records from db.sales");
+  };
+
+  // MAINTENANCE ESCAPE: Deletes the local database and re-seeds initial shop and product data
+  const handleResetAllData = async () => {
+    const confirmed = window.confirm(
+      "Reset ALL local data (shops, products, and sales) and restore sample data?",
+    );
+    if (!confirmed) return;
+
+    await db.delete();
+    await db.open();
+    await seedDatabase();
+
+    const shopsFromDb = await db.shops.toArray();
+    setActiveShop(shopsFromDb[0] ?? null);
+    setTransactions([]);
+    setCart([]);
+    setLastItemAdded(null);
+    console.log("Reset database and re-seeded initial data");
+  };
+
   const [count, setCount] = useState(0);
   // Our notepad that remembers if we see "CATEGORIES" or "PRODUCTS"
   const [currentView, setCurrentView] = useState("CATEGORIES");
@@ -95,6 +130,28 @@ function App() {
           {activeShop?.name ?? "Loading..."}
         </span>
         <div className="flex items-center gap-2">
+          <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse"></span>
+          <span className="text-[10px] text-slate-400 font-medium">
+            Local Mode
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleClearSales}
+            className="text-[10px] px-2 py-0.5 rounded bg-slate-700 hover:bg-rose-700 text-slate-200 transition-colors"
+          >
+            Clear Sales
+          </button>
+
+          <button
+            type="button"
+            onClick={handleResetAllData}
+            className="text-[10px] px-2 py-0.5 rounded bg-slate-700 hover:bg-amber-700 text-slate-200 transition-colors"
+          >
+            Reset Data
+          </button>
+
           <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse"></span>
           <span className="text-[10px] text-slate-400 font-medium">
             Local Mode
