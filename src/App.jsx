@@ -19,6 +19,8 @@ function App() {
 
         const savedSales = await db.sales.toArray();
         setTransactions(savedSales);
+        const productsFromDb = await db.products.toArray();
+        setDbProducts(productsFromDb);
 
         console.log("IndexedDB ready and seeded");
       } catch (err) {
@@ -53,6 +55,10 @@ function App() {
 
     const shopsFromDb = await db.shops.toArray();
     setActiveShop(shopsFromDb[0] ?? null);
+
+    const productsFromDb = await db.products.toArray();
+    setDbProducts(productsFromDb);
+
     setTransactions([]);
     setCart([]);
     setLastItemAdded(null);
@@ -77,13 +83,37 @@ function App() {
   //ACTIVE SHOP FOLDER: Holds the current shop record read from idexedDB
   const [activeShop, setActiveShop] = useState(null);
 
+  // PRODUCTS SHELF: Holds live products read from the "products" drawer in IndexedDB
+  const [dbProducts, setDbProducts] = useState([]);
+
+  // Filter products so we only show items belonging to the currently active shop
+  const shopProducts = dbProducts.filter(
+    (item) => item.shopId === (activeShop?.shopId ?? "shop_local_01"),
+  );
+
   const addToCart = (product) => {
+    // Check how many of this product are already sitting in the current basket
+    const existingItem = cart.find((item) => item.id === product.id);
+    const qtyInCart = existingItem ? existingItem.quantity : 0;
+
+    // Default to 0 if stock is missing, so we never accidentally sell phantom inventory
+    const availableStock =
+      typeof product.stock === "number" ? product.stock : 0;
+
+    // Block adding if out of stock or if the basket already holds every unit on the shelf
+    if (availableStock <= 0 || qtyInCart >= availableStock) {
+      alert(
+        availableStock <= 0
+          ? `${product.name} is out of stock (0 left).`
+          : `Only ${availableStock} ${product.name} in stock—cannot add more.`,
+      );
+      return;
+    }
+
     // Action 1: Write down the clicked product on our temporary sticky note memory
     setLastItemAdded(product);
 
     setCart((currentCart) => {
-      const existingItem = currentCart.find((item) => item.id === product.id);
-
       if (existingItem) {
         // If it exists, loop through the list and add +1 to the quantity tag of ONLY that item
         return currentCart.map((item) =>
@@ -207,44 +237,77 @@ function App() {
 
             {(currentView === "CATEGORIES"
               ? CATEGORIES
-              : PRODUCTS.filter(
+              : shopProducts.filter(
                   (product) => product.category === selectedCategory,
                 )
             )
               .slice(0, 9)
-              .map((category) => (
-                <button
-                  key={category.id}
-                  onClick={() => {
-                    if (currentView === "CATEGORIES") {
-                      // ✅ 1. Save the category name to the correct selectedCategory notepad
-                      setSelectedCategory(category.name);
-                      // ✅ 2. Use the correct plural word "PRODUCTS" to match the rest of the app
-                      setCurrentView("PRODUCTS");
-                    } else {
-                      // if we are already looking at a product, add it to the basket.
-                      addToCart(category);
-                    }
+              .map((item) => {
+                // Count how many of this item are already sitting in the cart right now
+                const qtyInCart =
+                  cart.find((cartItem) => cartItem.id === item.id)?.quantity ??
+                  0;
 
-                    // // 1. Save the name of the clicked category to our state notepad
-                    // setSelectedCategory(category.name);
-                    // // 2. Flip the view state over to show products
-                    // setCurrentView("PRODUCTS");
-                  }}
-                  className={`${category.color} w-full h-full rounded-2xl p-3 flex flex-col justify-end items-start font-black text-sm sm:text-base shadow-lg active:scale-95 transition-transform`}
-                >
-                  <span className="leading-tight break-words text-left">
-                    {category.name}
+                // Show remaining available stock (shelf stock minus what is already in the cart)
+                const remainingStock =
+                  typeof item.stock === "number" ? item.stock - qtyInCart : 0;
 
-                    {currentView === "PRODUCTS" &&
-                      category.price !== undefined && (
-                        <span className="block text-[11px] font-normal opacity-85 mt-0.5">
-                          ${category.price.toFixed(2)}
-                        </span>
-                      )}
-                  </span>
-                </button>
-              ))}
+                // True when viewing products and 0 units remain to be added
+                const isOutOfStock =
+                  currentView === "PRODUCTS" && remainingStock <= 0;
+
+                return (
+                  <button
+                    key={item.id}
+                    disabled={isOutOfStock}
+                    onClick={() => {
+                      if (currentView === "CATEGORIES") {
+                        // 1. Save the clicked category name
+                        setSelectedCategory(item.name);
+                        // 2. Switch the grid view to show products in that category
+                        setCurrentView("PRODUCTS");
+                      } else {
+                        // If we are in PRODUCTS view, add the clicked product to the basket
+                        addToCart(item);
+                      }
+                    }}
+                    className={`${
+                      isOutOfStock
+                        ? "bg-slate-800 text-slate-500 opacity-60 cursor-not-allowed"
+                        : item.color
+                    } w-full h-full rounded-2xl p-3 flex flex-col justify-between items-start font-black text-sm sm:text-base shadow-lg active:scale-95 transition-transform`}
+                  >
+                    {/* TOP BADGE: Live stock counter when viewing products */}
+                    {currentView === "PRODUCTS" ? (
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                          remainingStock <= 0
+                            ? "bg-rose-950 text-rose-300"
+                            : "bg-black/30 text-white"
+                        }`}
+                      >
+                        {remainingStock <= 0
+                          ? "Out of stock"
+                          : `Stock: ${remainingStock}`}
+                      </span>
+                    ) : (
+                      <span></span>
+                    )}
+
+                    {/* BOTTOM LABEL: Category or Product Name and Price */}
+                    <span className="leading-tight break-words text-left">
+                      {item.name}
+
+                      {currentView === "PRODUCTS" &&
+                        item.price !== undefined && (
+                          <span className="block text-[11px] font-normal opacity-85 mt-0.5">
+                            ${item.price.toFixed(2)}
+                          </span>
+                        )}
+                    </span>
+                  </button>
+                );
+              })}
           </div>
 
           {/* PAGINATION ROW: Expanded into a thick, chunky row (~13% height) to match grid rows */}
@@ -419,6 +482,10 @@ function App() {
 
                     {/* ADD 1 BUTTON */}
                     <button
+                      disabled={
+                        item.quantity >=
+                        (typeof item.stock === "number" ? item.stock : 0)
+                      }
                       onClick={() => addToCart(item)}
                       className="h-10 w-11 bg-emerald-600/20 text-emerald-400 font-black rounded-lg text-lg flex items-center justify-center active:bg-emerald-600 active:text-white active:scale-95 transition-transform"
                     >
@@ -478,53 +545,6 @@ function App() {
     </div>
   );
 }
-
-// ====== PASTE THIS AT THE VERY BOTTOM OF YOUR FILE ======
-// This is our official product list with prices and grid colors
-const PRODUCTS = [
-  {
-    id: "p1",
-    name: "Water Bottle",
-    price: 1.0,
-    category: "Drinks",
-    color: "bg-blue-600",
-  },
-  {
-    id: "p2",
-    name: "Coca-Cola",
-    price: 1.5,
-    category: "Drinks",
-    color: "bg-red-600",
-  },
-  {
-    id: "p3",
-    name: "Potato Chips",
-    price: 2.0,
-    category: "Snacks & Sweets",
-    color: "bg-amber-600",
-  },
-  {
-    id: "p4",
-    name: "Chocolate Bar",
-    price: 2.5,
-    category: "Snacks & Sweets",
-    color: "bg-yellow-600 text-slate-900",
-  },
-  {
-    id: "p5",
-    name: "Fresh Bread",
-    price: 1.2,
-    category: "Bakery",
-    color: "bg-orange-600",
-  },
-  {
-    id: "p6",
-    name: "Empanada",
-    price: 1.75,
-    category: "Bakery",
-    color: "bg-amber-700",
-  },
-];
 
 const CATEGORIES = [
   { id: "cat1", name: "Drinks", color: "bg-blue-600" },
