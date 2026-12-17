@@ -511,17 +511,75 @@ function App() {
             <button
               disabled={cart.length === 0}
               onClick={async () => {
-                // Build a permanent-style receipt snapshot before emptying the cart
+                // Lock in each item's buyPrice and sellPrice at checkout time
+                // so future price edits in Owner Mode never change past sales
+                const receiptItems = cart.map((item) => {
+                  const sellPrice =
+                    typeof item.sellPrice === "number"
+                      ? item.sellPrice
+                      : (item.price ?? 0);
+                  const buyPrice =
+                    typeof item.buyPrice === "number" ? item.buyPrice : 0;
+
+                  return {
+                    id: item.id,
+                    productId: item.productId ?? null,
+                    name: item.name,
+                    category: item.category,
+                    quantity: item.quantity,
+                    buyPrice,
+                    sellPrice,
+                    lineTotal: sellPrice * item.quantity,
+                  };
+                });
+
+                const receiptTotal = receiptItems.reduce(
+                  (sum, line) => sum + line.lineTotal,
+                  0,
+                );
+
                 const receipt = {
                   shopId: activeShop?.shopId ?? "shop_local_01",
                   transactionId: `TXN-${Date.now()}`,
-                  items: cart.map((item) => ({ ...item })),
-                  total: cartTotal,
+                  items: receiptItems,
+                  total: receiptTotal,
+                  totalAmount: receiptTotal,
                   timestamp: new Date().toISOString(),
                 };
 
                 // Save the receipt permanently into the "sales" drawer in IndexedDB
-                await db.sales.add(receipt);
+                // Save the receipt AND subtract sold stock in one atomic Dexie transaction
+                await db.transaction("rw", db.sales, db.products, async () => {
+                  await db.sales.add(receipt);
+
+                  for (const soldItem of receiptItems) {
+                    const productRecord =
+                      soldItem.id !== undefined
+                        ? await db.products.get(soldItem.id)
+                        : await db.products
+                            .where("productId")
+                            .equals(soldItem.productId)
+                            .first();
+
+                    if (productRecord) {
+                      const currentStock =
+                        typeof productRecord.stock === "number"
+                          ? productRecord.stock
+                          : 0;
+                      const nextStock = Math.max(
+                        0,
+                        currentStock - soldItem.quantity,
+                      );
+                      await db.products.update(productRecord.id, {
+                        stock: nextStock,
+                      });
+                    }
+                  }
+                });
+
+                // Reload products from IndexedDB so React updates the grid badges right away
+                const updatedProducts = await db.products.toArray();
+                setDbProducts(updatedProducts);
 
                 // Add the new receipt to the session receipt spindle and log it
                 setTransactions((prevReceipts) => [...prevReceipts, receipt]);
