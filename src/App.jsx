@@ -152,7 +152,7 @@ function App() {
   };
 
   return (
-    <div className="h-screen w-screen overflow-hidden bg-slate-900 text-slate-100 flex flex-col">
+    <div className="h-dvh w-screen overflow-hidden bg-slate-900 text-slate-100 flex flex-col">
       {/* 1. HEADER CONTROL LAYER: Fixed tight height */}
       <header className="h-12 bg-slate-800 border-b border-slate-700 flex items-center justify-between px-4 shrink-0">
         <h1 className="font-bold text-base tracking-wide">Mydita POS</h1>
