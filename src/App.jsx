@@ -76,15 +76,14 @@ function App() {
   const [lastItemAdded, setLastItemAdded] = useState(null);
   // OUR ON/OFF SWITCH: Remembers whether the cart review drawer is open (true) or closed (false)
   const [isCartOpen, setIsCartOpen] = useState(false);
-
   // RECEIPT SPINDLE: Remembers completed sales during this session
   const [transactions, setTransactions] = useState([]);
-
   //ACTIVE SHOP FOLDER: Holds the current shop record read from idexedDB
   const [activeShop, setActiveShop] = useState(null);
-
   // PRODUCTS SHELF: Holds live products read from the "products" drawer in IndexedDB
   const [dbProducts, setDbProducts] = useState([]);
+  // WORKSPACE MODE: Switches between the fast Clerk checkout grid and Owner Console
+  const [mode, setMode] = useState("CLERK");
 
   // Filter products so we only show items belonging to the currently active shop
   const shopProducts = dbProducts.filter(
@@ -165,7 +164,22 @@ function App() {
             Local Mode
           </span>
         </div>
+
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              setMode((prev) => (prev === "CLERK" ? "OWNER" : "CLERK"))
+            }
+            className={`text-[10px] font-bold px-2.5 py-0.5 rounded transition-colors ${
+              mode === "OWNER"
+                ? "bg-amber-500 text-slate-950 hover:bg-amber-400"
+                : "bg-slate-700 hover:bg-slate-600 text-slate-100"
+            }`}
+          >
+            {mode === "OWNER" ? "Owner Mode" : "Clerk Mode"}
+          </button>
+
           <button
             type="button"
             onClick={handleClearSales}
