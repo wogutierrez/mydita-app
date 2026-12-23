@@ -163,7 +163,11 @@ async function pullCollection(shopId, subcollectionName, table, idField) {
   let pulled = 0;
 
   for (const snapDoc of snapshot.docs) {
-    const data = snapDoc.data();
+    const raw = snapDoc.data();
+    const data =
+      subcollectionName === "sales"
+        ? { ...raw, stockSyncedToCloud: true }
+        : raw;
     const keyVal = data[idField];
     if (!keyVal) continue;
 
@@ -237,12 +241,7 @@ export async function syncShopData({ shopId, mode }) {
       }
     }
 
-    pulled += await pullCollection(
-      shopId,
-      "products",
-      db.products,
-      "productId",
-    );
+    pulled += await pullCollection(shopId, "sales", db.sales, "transactionId");
   } else {
     const [localProducts, localPurchases, localExpenses] = await Promise.all([
       db.products.where("shopId").equals(shopId).toArray(),
