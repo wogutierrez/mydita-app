@@ -93,7 +93,9 @@ export async function setShopActiveStatus(shopId, isActive) {
 
 // Verifies a shop exists, is active, and matches the Owner PIN
 export async function joinRemoteShop({ shopId, ownerPin }) {
-  const normalizedId = shopId.trim().toLowerCase();
+  const normalizedId = String(shopId || "")
+    .trim()
+    .toLowerCase();
   if (!normalizedId) {
     throw new Error("Enter a Shop ID (e.g., pulperia-conchita-489).");
   }
@@ -112,11 +114,17 @@ export async function joinRemoteShop({ shopId, ownerPin }) {
     );
   }
 
-  if (String(remoteShop.ownerPin) !== String(ownerPin).trim()) {
+  if (
+    String(remoteShop.ownerPin ?? "").trim() !== String(ownerPin ?? "").trim()
+  ) {
     throw new Error("Incorrect Owner PIN for this shop.");
   }
 
-  return remoteShop;
+  return {
+    ...remoteShop,
+    shopId: remoteShop.shopId || snap.id,
+    name: remoteShop.name || snap.id,
+  };
 }
 
 // Helper: pushes local Dexie records into shops/{shopId}/{subcollection}

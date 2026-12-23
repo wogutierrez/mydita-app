@@ -124,9 +124,7 @@ function PosApp() {
   const [balancePeriod, setBalancePeriod] = useState("DAILY");
 
   const [isSyncing, setIsSyncing] = useState(false);
-  const [lastSyncedAt, setLastSyncedAt] = useState(
-    () => localStorage.getItem("mydita_last_sync_shop_local_01") || null,
-  );
+  const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [syncMessage, setSyncMessage] = useState("");
 
   // Client-only: Join Existing Shop (provisioned by Admin at /admin)
@@ -227,18 +225,31 @@ function PosApp() {
   };
 
   const activateShopLocally = async (shopData) => {
+    const resolvedShopId = String(
+      shopData?.shopId || shopData?.id || "",
+    ).trim();
+    if (!resolvedShopId) {
+      throw new Error("Remote shop record is missing shopId.");
+    }
+
+    const normalizedShop = {
+      ...shopData,
+      shopId: resolvedShopId,
+      name: shopData?.name || resolvedShopId,
+    };
+
     const existing = await db.shops
       .where("shopId")
-      .equals(shopData.shopId)
+      .equals(resolvedShopId)
       .first();
 
-    let savedRecord = shopData;
+    let savedRecord = normalizedShop;
     if (existing) {
-      await db.shops.update(existing.id, shopData);
-      savedRecord = { ...existing, ...shopData };
+      await db.shops.update(existing.id, normalizedShop);
+      savedRecord = { ...existing, ...normalizedShop };
     } else {
-      const newId = await db.shops.add(shopData);
-      savedRecord = { ...shopData, id: newId };
+      const newId = await db.shops.add(normalizedShop);
+      savedRecord = { ...normalizedShop, id: newId };
     }
 
     localStorage.setItem("mydita_active_shop_id", savedRecord.shopId);
