@@ -3,6 +3,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  runTransaction,
   setDoc,
   updateDoc,
   writeBatch,
@@ -241,6 +242,12 @@ export async function syncShopData({ shopId, mode }) {
       }
     }
 
+    pulled += await pullCollection(
+      shopId,
+      "products",
+      db.products,
+      "productId",
+    );
     pulled += await pullCollection(shopId, "sales", db.sales, "transactionId");
   } else {
     const [localProducts, localPurchases, localExpenses] = await Promise.all([
