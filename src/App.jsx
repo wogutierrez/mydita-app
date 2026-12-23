@@ -1,14 +1,12 @@
 import { useState, useEffect, useMemo } from "react";
 import "./App.css";
-// Local Dexie database instance (MyditaPOSDB) for offline-first reads/writes
 import { db } from "./db";
-// Helper that populates default shop and sample inventory on first launch
 import { seedDatabase } from "./seed";
+import Admin from "./Admin";
+import { syncShopData, formatSyncTimestamp, joinRemoteShop } from "./sync";
 
-// Simple default Owner PIN for Phase 6 local UI gating (not cryptographic auth)
 const DEFAULT_OWNER_PIN = "1234";
 
-// Helper: returns "YYYY-MM" so monthly overhead records stay easy to group/sync
 function getCurrentMonthKey(isoOrDate = new Date()) {
   const d = new Date(isoOrDate);
   if (Number.isNaN(d.getTime())) return "1970-01";
@@ -16,12 +14,7 @@ function getCurrentMonthKey(isoOrDate = new Date()) {
   return `${d.getFullYear()}-${month}`;
 }
 
-// Main Mydita POS component: holds shared app state and switches between
-// Clerk Mode (fast 3x3 checkout) and Owner Mode (PIN-locked console)
-function App() {
-  // ---------------------------------------------------------------------------
-  // STARTUP EFFECT: Opens IndexedDB, seeds data, and loads all Phase 6 stores
-  // ---------------------------------------------------------------------------
+function PosApp() {
   useEffect(() => {
     async function initLocalDb() {
       try {
@@ -29,7 +22,14 @@ function App() {
         await seedDatabase();
 
         const shopsFromDb = await db.shops.toArray();
-        if (shopsFromDb.length > 0) {
+        const savedShopId = localStorage.getItem("mydita_active_shop_id");
+        const matchedShop = savedShopId
+          ? shopsFromDb.find((s) => s.shopId === savedShopId)
+          : null;
+
+        if (matchedShop) {
+          setActiveShop(matchedShop);
+        } else if (shopsFromDb.length > 0) {
           setActiveShop(shopsFromDb[0]);
         }
 
@@ -45,8 +45,6 @@ function App() {
         setDbProducts(productsFromDb);
         setPurchases(savedPurchases);
         setExpenses(savedExpenses);
-
-        console.log("IndexedDB ready and seeded");
       } catch (err) {
         console.error("IndexedDB init/seed error:", err);
       }
@@ -54,9 +52,6 @@ function App() {
     initLocalDb();
   }, []);
 
-  // ---------------------------------------------------------------------------
-  // MAINTENANCE: Wipes db.sales after confirmation while keeping shop & stock
-  // ---------------------------------------------------------------------------
   const handleClearSales = async () => {
     const confirmed = window.confirm(
       "Clear all recorded sales from this device? Shop and product data will stay intact.",
@@ -65,12 +60,8 @@ function App() {
 
     await db.sales.clear();
     setTransactions([]);
-    console.log("Cleared all records from db.sales");
   };
 
-  // ---------------------------------------------------------------------------
-  // MAINTENANCE: Drops and recreates MyditaPOSDB, then re-seeds sample records
-  // ---------------------------------------------------------------------------
   const handleResetAllData = async () => {
     const confirmed = window.confirm(
       "Reset ALL local data (shops, products, sales, purchases, expenses) and restore sample data?",
@@ -81,13 +72,14 @@ function App() {
     await db.open();
     await seedDatabase();
 
+    localStorage.removeItem("mydita_active_shop_id");
+
     const shopsFromDb = await db.shops.toArray();
     setActiveShop(shopsFromDb[0] ?? null);
 
     const productsFromDb = await db.products.toArray();
     setDbProducts(productsFromDb);
 
-    // Clear volatile session UI state so it matches the fresh database
     setTransactions([]);
     setPurchases([]);
     setExpenses([]);
@@ -95,12 +87,8 @@ function App() {
     setLastItemAdded(null);
     setIsOwnerUnlocked(false);
     setMode("CLERK");
-    console.log("Reset database and re-seeded initial data");
   };
 
-  // ---------------------------------------------------------------------------
-  // COMPONENT STATE: Clerk POS, Dexie snapshots, Owner PIN lock & Phase 6 forms
-  // ---------------------------------------------------------------------------
   const [count, setCount] = useState(0);
   const [currentView, setCurrentView] = useState("CATEGORIES");
   const [selectedCategory, setSelectedCategory] = useState(null);
@@ -108,22 +96,19 @@ function App() {
   const [lastItemAdded, setLastItemAdded] = useState(null);
   const [isCartOpen, setIsCartOpen] = useState(false);
 
-  // Dexie table mirrors scoped by activeShop.shopId
   const [transactions, setTransactions] = useState([]);
   const [activeShop, setActiveShop] = useState(null);
   const [dbProducts, setDbProducts] = useState([]);
   const [purchases, setPurchases] = useState([]);
   const [expenses, setExpenses] = useState([]);
 
-  // ADDED (Phase 6.1): Workspace switcher ("CLERK" vs "OWNER") + PIN gate
   const [mode, setMode] = useState("CLERK");
   const [isOwnerUnlocked, setIsOwnerUnlocked] = useState(false);
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState("");
-  const [ownerTab, setOwnerTab] = useState("INTAKE"); // "INTAKE" | "EXPENSES" | "BALANCE"
+  const [ownerTab, setOwnerTab] = useState("INTAKE"); // "INTAKE" | "EXPENSES" | "BALANCE" | "SHOP"
 
-  // ADDED (Phase 6.2): [ INTAKE ] form state for adding or restocking products
-  const [intakeMode, setIntakeMode] = useState("NEW"); // "NEW" | "RESTOCK"
+  const [intakeMode, setIntakeMode] = useState("NEW");
   const [selectedProductId, setSelectedProductId] = useState("");
   const [intakeName, setIntakeName] = useState("");
   const [intakeCategory, setIntakeCategory] = useState(CATEGORIES[0].name);
@@ -132,17 +117,32 @@ function App() {
   const [intakeQty, setIntakeQty] = useState("");
   const [intakeStatus, setIntakeStatus] = useState("");
 
-  // ADDED (Phase 6.3): Monthly overhead expense form state
   const [expenseTitle, setExpenseTitle] = useState("");
   const [expenseCategory, setExpenseCategory] = useState("Clerk Salary");
   const [expenseAmount, setExpenseAmount] = useState("");
 
-  // ADDED (Phase 6.4): Balance timeframe selector ("DAILY" | "WEEKLY" | "MONTHLY")
   const [balancePeriod, setBalancePeriod] = useState("DAILY");
+
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState(
+    () => localStorage.getItem("mydita_last_sync_shop_local_01") || null,
+  );
+  const [syncMessage, setSyncMessage] = useState("");
+
+  // Client-only: Join Existing Shop (provisioned by Admin at /admin)
+  const [joinShopId, setJoinShopId] = useState("");
+  const [joinShopPin, setJoinShopPin] = useState("");
+  const [shopStatus, setShopStatus] = useState("");
+  const [isUpdatingShop, setIsUpdatingShop] = useState(false);
 
   const currentShopId = activeShop?.shopId ?? "shop_local_01";
 
-  // Derived lists scoped to the active tuck shop
+  useEffect(() => {
+    const stored = localStorage.getItem(`mydita_last_sync_${currentShopId}`);
+    setLastSyncedAt(stored || null);
+    setSyncMessage("");
+  }, [currentShopId]);
+
   const shopProducts = useMemo(
     () => dbProducts.filter((item) => item.shopId === currentShopId),
     [dbProducts, currentShopId],
@@ -160,9 +160,6 @@ function App() {
     [expenses, currentShopId],
   );
 
-  // ---------------------------------------------------------------------------
-  // OWNER LOCK: Verifies PIN before revealing Owner Mode console
-  // ---------------------------------------------------------------------------
   const handleModeToggle = () => {
     if (mode === "OWNER") {
       setMode("CLERK");
@@ -196,9 +193,84 @@ function App() {
     setMode("CLERK");
   };
 
-  // ---------------------------------------------------------------------------
-  // CART ACTION: Adds 1 unit if available stock permits (prevents overselling)
-  // ---------------------------------------------------------------------------
+  const handleSyncNow = async () => {
+    if (isSyncing) return;
+    setIsSyncing(true);
+    setSyncMessage("Syncing...");
+
+    try {
+      const result = await syncShopData({
+        shopId: currentShopId,
+        mode: mode === "OWNER" && isOwnerUnlocked ? "OWNER" : "CLERK",
+      });
+
+      const [savedSales, productsFromDb, savedPurchases, savedExpenses] =
+        await Promise.all([
+          db.sales.toArray(),
+          db.products.toArray(),
+          db.purchases ? db.purchases.toArray() : Promise.resolve([]),
+          db.expenses ? db.expenses.toArray() : Promise.resolve([]),
+        ]);
+
+      setTransactions(savedSales);
+      setDbProducts(productsFromDb);
+      setPurchases(savedPurchases);
+      setExpenses(savedExpenses);
+      setLastSyncedAt(result.lastUpdated);
+      setSyncMessage(`Synced (${result.pushed}↑ / ${result.pulled}↓)`);
+    } catch (err) {
+      console.error("Sync failed:", err);
+      setSyncMessage(err.message || "Sync failed — check internet");
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const activateShopLocally = async (shopData) => {
+    const existing = await db.shops
+      .where("shopId")
+      .equals(shopData.shopId)
+      .first();
+
+    let savedRecord = shopData;
+    if (existing) {
+      await db.shops.update(existing.id, shopData);
+      savedRecord = { ...existing, ...shopData };
+    } else {
+      const newId = await db.shops.add(shopData);
+      savedRecord = { ...shopData, id: newId };
+    }
+
+    localStorage.setItem("mydita_active_shop_id", savedRecord.shopId);
+    setActiveShop(savedRecord);
+    setCart([]);
+    setLastItemAdded(null);
+  };
+
+  const handleJoinShop = async (e) => {
+    e.preventDefault();
+    setShopStatus("");
+    setIsUpdatingShop(true);
+
+    try {
+      const joined = await joinRemoteShop({
+        shopId: joinShopId,
+        ownerPin: joinShopPin,
+      });
+      await activateShopLocally(joined);
+      setJoinShopId("");
+      setJoinShopPin("");
+      setShopStatus(
+        `Connected to "${joined.name}" (ID: ${joined.shopId}). Tap Sync Now to load data.`,
+      );
+    } catch (err) {
+      console.error("Join shop error:", err);
+      setShopStatus(err.message || "Could not join shop.");
+    } finally {
+      setIsUpdatingShop(false);
+    }
+  };
+
   const addToCart = (product) => {
     const existingItem = cart.find((item) => item.id === product.id);
     const qtyInCart = existingItem ? existingItem.quantity : 0;
@@ -232,9 +304,6 @@ function App() {
     0,
   );
 
-  // ---------------------------------------------------------------------------
-  // CART ACTION: Decrements item quantity by 1, removing the row if it hits 0
-  // ---------------------------------------------------------------------------
   const removeFromCart = (productId) => {
     setCart((currentCart) =>
       currentCart
@@ -247,9 +316,6 @@ function App() {
     );
   };
 
-  // ---------------------------------------------------------------------------
-  // PHASE 6.2 [ INTAKE ]: Live profit & margin preview for form inputs
-  // ---------------------------------------------------------------------------
   const parsedBuy = Number.parseFloat(intakeBuyPrice) || 0;
   const parsedSell = Number.parseFloat(intakeSellPrice) || 0;
   const parsedQty = Number.parseInt(intakeQty, 10) || 0;
@@ -267,7 +333,6 @@ function App() {
     }
   };
 
-  // Saves a new product or restocks an existing one AND logs spend in db.purchases
   const handleSaveIntake = async (e) => {
     e.preventDefault();
     setIntakeStatus("");
@@ -301,7 +366,6 @@ function App() {
         }
       }
 
-      // FIXED: Uses `totalCost` to match db.js's purchases schema index
       const purchaseRecord = {
         shopId: currentShopId,
         purchaseId: `PUR-${Date.now()}`,
@@ -368,17 +432,12 @@ function App() {
     }
   };
 
-  // ---------------------------------------------------------------------------
-  // PHASE 6.3: Monthly overhead expenses CRUD (add & remove in db.expenses)
-  // ---------------------------------------------------------------------------
   const handleAddExpense = async (e) => {
     e.preventDefault();
     const amount = Number.parseFloat(expenseAmount);
     if (!expenseTitle.trim() || Number.isNaN(amount) || amount <= 0) return;
 
     const nowIso = new Date().toISOString();
-
-    // FIXED: Includes `expenseId` and `month` to match db.js's expenses schema
     const record = {
       expenseId: `EXP-${Date.now()}`,
       shopId: currentShopId,
@@ -411,9 +470,6 @@ function App() {
     }
   };
 
-  // ---------------------------------------------------------------------------
-  // PHASE 6.4: Financial Balance calculations for Daily / Weekly / Monthly
-  // ---------------------------------------------------------------------------
   const financialSummary = useMemo(() => {
     const now = Date.now();
     const windowMs =
@@ -454,7 +510,6 @@ function App() {
       }
     }
 
-    // Reads totalCost first, falling back to totalSpend for legacy local records
     const stockSpend = filteredPurchases.reduce(
       (sum, p) =>
         sum +
@@ -489,9 +544,7 @@ function App() {
   }, [balancePeriod, shopSales, shopPurchases, shopExpenses]);
 
   return (
-    // h-dvh keeps bottom controls visible on Android/tablet when browser bars move
     <div className="h-dvh w-screen overflow-hidden bg-slate-900 text-slate-100 flex flex-col">
-      {/* 1. HEADER BAR: Shared across Clerk Mode and Owner Mode */}
       <header className="h-12 bg-slate-800 border-b border-slate-700 flex items-center justify-between px-3 shrink-0 gap-2">
         <h1 className="font-bold text-sm sm:text-base tracking-wide shrink-0">
           Mydita POS
@@ -529,17 +582,27 @@ function App() {
             Reset Data
           </button>
 
+          <button
+            type="button"
+            onClick={handleSyncNow}
+            disabled={isSyncing}
+            className="text-[10px] font-bold px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white transition-colors"
+          >
+            {isSyncing ? "Syncing..." : "Sync Now"}
+          </button>
+
           <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse"></span>
           <span className="text-[10px] text-slate-400 font-medium hidden sm:inline">
-            Local Mode
+            {syncMessage ||
+              (lastSyncedAt
+                ? `Last: ${formatSyncTimestamp(lastSyncedAt)}`
+                : "Local Mode")}
           </span>
         </div>
       </header>
 
-      {/* WORKSPACE SWITCH: Clerk 3x3 POS vs. PIN-gated Owner Console */}
       {mode === "CLERK" ? (
         <>
-          {/* 2. CLERK WORKSPACE */}
           <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
             <section className="h-[10%] bg-slate-850 border-b border-slate-700 flex items-center justify-between px-4 py-1 shrink-0">
               <div className="flex flex-col">
@@ -700,7 +763,6 @@ function App() {
             </section>
           </main>
 
-          {/* 3. BASKET REVIEW OVERLAY */}
           {isCartOpen && (
             <div className="absolute inset-0 bg-slate-900/95 backdrop-blur-md z-50 flex flex-col p-4 overflow-hidden">
               <div className="flex items-center justify-between pb-3 border-b border-slate-700 shrink-0">
@@ -781,7 +843,6 @@ function App() {
                   </span>
                 </div>
 
-                {/* ATOMIC CHECKOUT: Snapshots buyPrice/sellPrice & decrements stock */}
                 <button
                   type="button"
                   disabled={cart.length === 0}
@@ -877,7 +938,6 @@ function App() {
           )}
         </>
       ) : !isOwnerUnlocked ? (
-        /* OWNER PIN GATE: Simple local guard before showing margins/expenses */
         <main className="flex-1 min-h-0 flex items-center justify-center p-4 bg-slate-900">
           <form
             onSubmit={handleUnlockOwner}
@@ -888,7 +948,7 @@ function App() {
             </h2>
             <p className="text-xs text-slate-400">
               Enter your shop PIN (default: {DEFAULT_OWNER_PIN}) to manage
-              intake, overhead, and profit reports.
+              intake, overhead, profit reports, and Shop ID.
             </p>
             <input
               type="password"
@@ -917,7 +977,6 @@ function App() {
           </form>
         </main>
       ) : (
-        /* OWNER CONSOLE: Sub-Tasks 6.2 (Intake), 6.3 (Expenses), 6.4 (Balance) */
         <main className="flex-1 min-h-0 flex flex-col p-3 gap-3 overflow-y-auto bg-slate-900">
           <div className="rounded-xl bg-slate-800 border border-slate-700 p-3 flex flex-wrap items-center justify-between gap-2 shrink-0">
             <div>
@@ -925,12 +984,15 @@ function App() {
                 Owner Console — {activeShop?.name ?? "Mydita Local Shop"}
               </h2>
               <p className="text-[11px] text-slate-400">
-                {shopProducts.length} products in stock • {shopSales.length}{" "}
-                receipts
+                ID:{" "}
+                <span className="font-mono text-slate-200">
+                  {currentShopId}
+                </span>{" "}
+                • {shopProducts.length} products • {shopSales.length} receipts
               </p>
             </div>
-            <div className="flex gap-1.5">
-              {["INTAKE", "EXPENSES", "BALANCE"].map((tab) => (
+            <div className="flex flex-wrap gap-1.5">
+              {["INTAKE", "EXPENSES", "BALANCE", "SHOP"].map((tab) => (
                 <button
                   key={tab}
                   type="button"
@@ -945,7 +1007,9 @@ function App() {
                     ? "[ INTAKE ]"
                     : tab === "EXPENSES"
                       ? "Expenses"
-                      : "Balance"}
+                      : tab === "BALANCE"
+                        ? "Balance"
+                        : "Shop"}
                 </button>
               ))}
               <button
@@ -1076,7 +1140,6 @@ function App() {
                 <p className="text-xs text-emerald-300">{intakeStatus}</p>
               )}
 
-              {/* Live stock table */}
               <div className="overflow-x-auto border-t border-slate-700 pt-2">
                 <table className="w-full text-left text-xs">
                   <thead>
@@ -1255,13 +1318,71 @@ function App() {
               </div>
             </section>
           )}
+
+          {ownerTab === "SHOP" && (
+            <section className="rounded-xl bg-slate-800 border border-slate-700 p-3 flex flex-col gap-4">
+              <div className="rounded-lg bg-slate-900/80 border border-slate-700 p-3 text-xs">
+                <p className="text-slate-400">Active Shop</p>
+                <p className="text-sm font-bold text-slate-100">
+                  {activeShop?.name ?? "Mydita Local Shop"}
+                </p>
+                <p className="text-slate-400 mt-1">
+                  Shop ID:{" "}
+                  <span className="font-mono text-amber-400">
+                    {currentShopId}
+                  </span>
+                </p>
+              </div>
+
+              {shopStatus && (
+                <p className="text-xs text-emerald-300 bg-slate-900/80 border border-slate-700 rounded-lg px-3 py-2">
+                  {shopStatus}
+                </p>
+              )}
+
+              <form
+                onSubmit={handleJoinShop}
+                className="flex flex-col gap-2 border-t border-slate-700 pt-3"
+              >
+                <h3 className="text-xs font-bold text-sky-400 uppercase tracking-wider">
+                  Connect to Your Shop
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Enter the Shop ID and Owner PIN provided by Escatega.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={joinShopId}
+                    onChange={(e) => setJoinShopId(e.target.value)}
+                    placeholder="Shop ID (e.g., pulperia-conchita-489)"
+                    className="rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs font-mono"
+                  />
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    value={joinShopPin}
+                    onChange={(e) => setJoinShopPin(e.target.value)}
+                    placeholder="Owner PIN"
+                    className="rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={isUpdatingShop}
+                  className="py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-bold text-xs"
+                >
+                  Verify PIN &amp; Switch Shop
+                </button>
+              </form>
+            </section>
+          )}
         </main>
       )}
     </div>
   );
 }
 
-// Fixed 3x3-friendly tuck-shop categories and tile accent colors
 const CATEGORIES = [
   { id: "cat1", name: "Drinks", color: "bg-blue-600" },
   { id: "cat2", name: "Snacks & Sweets", color: "bg-amber-600" },
@@ -1279,4 +1400,10 @@ const CATEGORIES = [
   { id: "cat10", name: "Personal Care", color: "bg-pink-600" },
 ];
 
-export default App;
+export default function App() {
+  const isAdminRoute =
+    typeof window !== "undefined" &&
+    window.location.pathname.startsWith("/admin");
+
+  return isAdminRoute ? <Admin /> : <PosApp />;
+}

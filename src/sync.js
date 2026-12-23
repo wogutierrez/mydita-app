@@ -1,0 +1,247 @@
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from "firebase/firestore";
+import { db } from "./db";
+import { remoteDb } from "./firebase";
+
+// Formats a Date/ISO string as "YYYY-MM-DD HH:MM" for status badges
+export function formatSyncTimestamp(date = new Date()) {
+  const d = new Date(date);
+  if (Number.isNaN(d.getTime())) return "Never";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(
+    d.getHours(),
+  )}:${pad(d.getMinutes())}`;
+}
+
+// Turns "Pulperia Conchita" + "489" into "pulperia-conchita-489"
+export function buildShopId(shopName, code) {
+  const slug = shopName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const cleanCode = String(code || "")
+    .replace(/\D/g, "")
+    .slice(0, 4);
+  return cleanCode ? `${slug}-${cleanCode}` : slug;
+}
+
+// ADMIN ONLY: Creates a new shop record in Firestore
+export async function createRemoteShop({ shopName, code, ownerPin }) {
+  const shopId = buildShopId(shopName, code);
+  if (!shopName.trim() || !shopId) {
+    throw new Error("Enter a valid shop name.");
+  }
+  if (!String(code || "").trim()) {
+    throw new Error("Enter a 3- or 4-digit shop number.");
+  }
+  if (!String(ownerPin || "").trim()) {
+    throw new Error("Enter an Owner PIN for this shop.");
+  }
+
+  const shopRef = doc(remoteDb, "shops", shopId);
+  const existing = await getDoc(shopRef);
+
+  if (existing.exists()) {
+    throw new Error(`Shop ID "${shopId}" already exists. Try another number.`);
+  }
+
+  const nowIso = new Date().toISOString();
+  const shopData = {
+    shopId,
+    name: shopName.trim(),
+    code: String(code).trim(),
+    ownerPin: String(ownerPin).trim(),
+    isActive: true,
+    createdAt: nowIso,
+    lastUpdated: nowIso,
+  };
+
+  await setDoc(shopRef, shopData);
+  return shopData;
+}
+
+// ADMIN ONLY: Lists all shops for the /admin dashboard
+export async function listAllShops() {
+  const snap = await getDocs(collection(remoteDb, "shops"));
+  const shops = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  return shops.sort((a, b) =>
+    String(b.lastUpdated || "").localeCompare(String(a.lastUpdated || "")),
+  );
+}
+
+// ADMIN ONLY: Resets a shop's Owner PIN
+export async function updateShopPin(shopId, newPin) {
+  const cleanPin = String(newPin || "").trim();
+  if (!cleanPin) throw new Error("Enter a valid PIN.");
+  const shopRef = doc(remoteDb, "shops", shopId);
+  await updateDoc(shopRef, { ownerPin: cleanPin });
+}
+
+// ADMIN ONLY: Activates or suspends a shop
+export async function setShopActiveStatus(shopId, isActive) {
+  const shopRef = doc(remoteDb, "shops", shopId);
+  await updateDoc(shopRef, { isActive: Boolean(isActive) });
+}
+
+// Verifies a shop exists, is active, and matches the Owner PIN
+export async function joinRemoteShop({ shopId, ownerPin }) {
+  const normalizedId = shopId.trim().toLowerCase();
+  if (!normalizedId) {
+    throw new Error("Enter a Shop ID (e.g., pulperia-conchita-489).");
+  }
+
+  const shopRef = doc(remoteDb, "shops", normalizedId);
+  const snap = await getDoc(shopRef);
+
+  if (!snap.exists()) {
+    throw new Error(`No shop found with ID "${normalizedId}".`);
+  }
+
+  const remoteShop = snap.data();
+  if (remoteShop.isActive === false) {
+    throw new Error(
+      "This shop account is suspended. Contact Escatega support.",
+    );
+  }
+
+  if (String(remoteShop.ownerPin) !== String(ownerPin).trim()) {
+    throw new Error("Incorrect Owner PIN for this shop.");
+  }
+
+  return remoteShop;
+}
+
+// Helper: pushes local Dexie records into shops/{shopId}/{subcollection}
+async function pushCollection(shopId, subcollectionName, rows, getDocId) {
+  if (!rows.length) return 0;
+
+  const batch = writeBatch(remoteDb);
+  let count = 0;
+
+  for (const row of rows) {
+    const docId = getDocId(row);
+    if (!docId) continue;
+
+    const { id: _localId, ...cloudData } = row;
+    const ref = doc(
+      remoteDb,
+      "shops",
+      shopId,
+      subcollectionName,
+      String(docId),
+    );
+    batch.set(ref, { ...cloudData, shopId }, { merge: true });
+    count += 1;
+  }
+
+  if (count > 0) {
+    await batch.commit();
+  }
+  return count;
+}
+
+// Helper: pulls all docs from shops/{shopId}/{subcollection} and upserts locally
+async function pullCollection(shopId, subcollectionName, table, idField) {
+  const colRef = collection(remoteDb, "shops", shopId, subcollectionName);
+  const snapshot = await getDocs(colRef);
+  let pulled = 0;
+
+  for (const snapDoc of snapshot.docs) {
+    const data = snapDoc.data();
+    const keyVal = data[idField];
+    if (!keyVal) continue;
+
+    const existing = await table.where(idField).equals(keyVal).first();
+    if (existing) {
+      await table.update(existing.id, data);
+    } else {
+      await table.add(data);
+    }
+    pulled += 1;
+  }
+
+  return pulled;
+}
+
+/**
+ * Manual two-way sync respecting the Strict Ownership Model.
+ * Blocks sync if the shop has been suspended (isActive === false) by Admin.
+ */
+export async function syncShopData({ shopId, mode }) {
+  if (!shopId) {
+    throw new Error("Missing shopId for sync.");
+  }
+
+  const shopRef = doc(remoteDb, "shops", shopId);
+  const shopSnap = await getDoc(shopRef);
+
+  if (shopSnap.exists() && shopSnap.data().isActive === false) {
+    throw new Error("Account paused — contact Escatega support.");
+  }
+
+  const nowIso = new Date().toISOString();
+  let pushed = 0;
+  let pulled = 0;
+
+  if (mode === "CLERK") {
+    const localSales = await db.sales.where("shopId").equals(shopId).toArray();
+    pushed += await pushCollection(
+      shopId,
+      "sales",
+      localSales,
+      (s) => s.transactionId,
+    );
+
+    pulled += await pullCollection(
+      shopId,
+      "products",
+      db.products,
+      "productId",
+    );
+  } else {
+    const [localProducts, localPurchases, localExpenses] = await Promise.all([
+      db.products.where("shopId").equals(shopId).toArray(),
+      db.purchases.where("shopId").equals(shopId).toArray(),
+      db.expenses.where("shopId").equals(shopId).toArray(),
+    ]);
+
+    pushed += await pushCollection(
+      shopId,
+      "products",
+      localProducts,
+      (p) => p.productId,
+    );
+    pushed += await pushCollection(
+      shopId,
+      "purchases",
+      localPurchases,
+      (p) => p.purchaseId,
+    );
+    pushed += await pushCollection(
+      shopId,
+      "expenses",
+      localExpenses,
+      (e) => e.expenseId,
+    );
+
+    pulled += await pullCollection(shopId, "sales", db.sales, "transactionId");
+  }
+
+  await setDoc(shopRef, { shopId, lastUpdated: nowIso }, { merge: true });
+  localStorage.setItem(`mydita_last_sync_${shopId}`, nowIso);
+
+  return {
+    pushed,
+    pulled,
+    lastUpdated: nowIso,
+    formattedTime: formatSyncTimestamp(nowIso),
+  };
+}
