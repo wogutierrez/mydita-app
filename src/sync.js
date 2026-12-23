@@ -158,19 +158,30 @@ async function pushCollection(shopId, subcollectionName, rows, getDocId) {
 }
 
 // Helper: pulls all docs from shops/{shopId}/{subcollection} and upserts locally
-async function pullCollection(shopId, subcollectionName, table, idField) {
+async function pullCollection(
+  shopId,
+  subcollectionName,
+  table,
+  idField,
+  { pruneMissing = false } = {},
+) {
   const colRef = collection(remoteDb, "shops", shopId, subcollectionName);
   const snapshot = await getDocs(colRef);
+  const remoteKeys = new Set();
   let pulled = 0;
 
   for (const snapDoc of snapshot.docs) {
     const raw = snapDoc.data();
-    const data =
-      subcollectionName === "sales"
-        ? { ...raw, stockSyncedToCloud: true }
-        : raw;
-    const keyVal = data[idField];
+    const keyVal = raw[idField] || snapDoc.id;
     if (!keyVal) continue;
+    remoteKeys.add(String(keyVal));
+
+    const data = {
+      ...raw,
+      shopId: raw.shopId || shopId,
+      [idField]: keyVal,
+      ...(subcollectionName === "sales" ? { stockSyncedToCloud: true } : {}),
+    };
 
     const existing = await table.where(idField).equals(keyVal).first();
     if (existing) {
@@ -179,6 +190,16 @@ async function pullCollection(shopId, subcollectionName, table, idField) {
       await table.add(data);
     }
     pulled += 1;
+  }
+
+  if (pruneMissing) {
+    const localRows = await table.where("shopId").equals(shopId).toArray();
+    for (const row of localRows) {
+      const localKey = row[idField];
+      if (localKey && !remoteKeys.has(String(localKey))) {
+        await table.delete(row.id);
+      }
+    }
   }
 
   return pulled;
@@ -247,6 +268,7 @@ export async function syncShopData({ shopId, mode }) {
       "products",
       db.products,
       "productId",
+      { pruneMissing: true },
     );
     pulled += await pullCollection(shopId, "sales", db.sales, "transactionId");
   } else {
