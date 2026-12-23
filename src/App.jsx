@@ -124,7 +124,9 @@ function PosApp() {
   const [balancePeriod, setBalancePeriod] = useState("DAILY");
 
   const [isSyncing, setIsSyncing] = useState(false);
-  const [lastSyncedAt, setLastSyncedAt] = useState(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState(
+    () => localStorage.getItem("mydita_last_sync_shop_local_01") || null,
+  );
   const [syncMessage, setSyncMessage] = useState("");
 
   // Client-only: Join Existing Shop (provisioned by Admin at /admin)
@@ -156,6 +158,24 @@ function PosApp() {
   const shopExpenses = useMemo(
     () => expenses.filter((row) => row.shopId === currentShopId),
     [expenses, currentShopId],
+  );
+
+  const PAGE_SIZE = 9;
+  const gridItems = useMemo(
+    () =>
+      currentView === "CATEGORIES"
+        ? CATEGORIES
+        : shopProducts.filter(
+            (product) => product.category === selectedCategory,
+          ),
+    [currentView, shopProducts, selectedCategory],
+  );
+  const totalPages = Math.max(1, Math.ceil(gridItems.length / PAGE_SIZE));
+  const safePage = Math.min(count, totalPages - 1);
+  const visibleItems = useMemo(
+    () =>
+      gridItems.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE),
+    [gridItems, safePage],
   );
 
   const handleModeToggle = () => {
@@ -225,31 +245,18 @@ function PosApp() {
   };
 
   const activateShopLocally = async (shopData) => {
-    const resolvedShopId = String(
-      shopData?.shopId || shopData?.id || "",
-    ).trim();
-    if (!resolvedShopId) {
-      throw new Error("Remote shop record is missing shopId.");
-    }
-
-    const normalizedShop = {
-      ...shopData,
-      shopId: resolvedShopId,
-      name: shopData?.name || resolvedShopId,
-    };
-
     const existing = await db.shops
       .where("shopId")
-      .equals(resolvedShopId)
+      .equals(shopData.shopId)
       .first();
 
-    let savedRecord = normalizedShop;
+    let savedRecord = shopData;
     if (existing) {
-      await db.shops.update(existing.id, normalizedShop);
-      savedRecord = { ...existing, ...normalizedShop };
+      await db.shops.update(existing.id, shopData);
+      savedRecord = { ...existing, ...shopData };
     } else {
-      const newId = await db.shops.add(normalizedShop);
-      savedRecord = { ...normalizedShop, id: newId };
+      const newId = await db.shops.add(shopData);
+      savedRecord = { ...shopData, id: newId };
     }
 
     localStorage.setItem("mydita_active_shop_id", savedRecord.shopId);
@@ -652,87 +659,83 @@ function PosApp() {
               </p>
 
               <div className="h-[65%] grid grid-cols-3 grid-rows-3 gap-2 mb-2 overflow-hidden">
-                {(currentView === "CATEGORIES"
-                  ? CATEGORIES
-                  : shopProducts.filter(
-                      (product) => product.category === selectedCategory,
-                    )
-                )
-                  .slice(0, 9)
-                  .map((item) => {
-                    const qtyInCart =
-                      cart.find((cartItem) => cartItem.id === item.id)
-                        ?.quantity ?? 0;
-                    const remainingStock =
-                      typeof item.stock === "number"
-                        ? item.stock - qtyInCart
-                        : 0;
-                    const isOutOfStock =
-                      currentView === "PRODUCTS" && remainingStock <= 0;
-                    const displayPrice = item.sellPrice ?? item.price ?? 0;
+                {visibleItems.map((item) => {
+                  const qtyInCart =
+                    cart.find((cartItem) => cartItem.id === item.id)
+                      ?.quantity ?? 0;
+                  const remainingStock =
+                    typeof item.stock === "number" ? item.stock - qtyInCart : 0;
+                  const isOutOfStock =
+                    currentView === "PRODUCTS" && remainingStock <= 0;
+                  const displayPrice = item.sellPrice ?? item.price ?? 0;
 
-                    return (
-                      <button
-                        key={item.id}
-                        disabled={isOutOfStock}
-                        onClick={() => {
-                          if (currentView === "CATEGORIES") {
-                            setSelectedCategory(item.name);
-                            setCurrentView("PRODUCTS");
-                          } else {
-                            addToCart(item);
-                          }
-                        }}
-                        className={`${
-                          isOutOfStock
-                            ? "bg-slate-800 text-slate-500 opacity-60 cursor-not-allowed"
-                            : item.color
-                        } w-full h-full rounded-2xl p-3 flex flex-col justify-between items-start font-black text-sm sm:text-base shadow-lg active:scale-95 transition-transform`}
-                      >
-                        {currentView === "PRODUCTS" ? (
-                          <span
-                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                              remainingStock <= 0
-                                ? "bg-rose-950 text-rose-300"
-                                : "bg-black/30 text-white"
-                            }`}
-                          >
-                            {remainingStock <= 0
-                              ? "Out of stock"
-                              : `Stock: ${remainingStock}`}
-                          </span>
-                        ) : (
-                          <span></span>
-                        )}
-
-                        <span className="leading-tight break-words text-left">
-                          {item.name}
-                          {currentView === "PRODUCTS" && (
-                            <span className="block text-[11px] font-normal opacity-85 mt-0.5">
-                              ${displayPrice.toFixed(2)}
-                            </span>
-                          )}
+                  return (
+                    <button
+                      key={item.id}
+                      disabled={isOutOfStock}
+                      onClick={() => {
+                        if (currentView === "CATEGORIES") {
+                          setSelectedCategory(item.name);
+                          setCurrentView("PRODUCTS");
+                          setCount(0);
+                        } else {
+                          addToCart(item);
+                        }
+                      }}
+                      className={`${
+                        isOutOfStock
+                          ? "bg-slate-800 text-slate-500 opacity-60 cursor-not-allowed"
+                          : item.color
+                      } w-full h-full rounded-2xl p-3 flex flex-col justify-between items-start font-black text-sm sm:text-base shadow-lg active:scale-95 transition-transform`}
+                    >
+                      {currentView === "PRODUCTS" ? (
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                            remainingStock <= 0
+                              ? "bg-rose-950 text-rose-300"
+                              : "bg-black/30 text-white"
+                          }`}
+                        >
+                          {remainingStock <= 0
+                            ? "Out of stock"
+                            : `Stock: ${remainingStock}`}
                         </span>
-                      </button>
-                    );
-                  })}
+                      ) : (
+                        <span></span>
+                      )}
+
+                      <span className="leading-tight break-words text-left">
+                        {item.name}
+                        {currentView === "PRODUCTS" && (
+                          <span className="block text-[11px] font-normal opacity-85 mt-0.5">
+                            ${displayPrice.toFixed(2)}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
 
               <div className="h-[13%] bg-slate-800 rounded-2xl flex items-center justify-between p-2 mb-2 border border-slate-700 shrink-0">
                 <button
                   type="button"
+                  disabled={safePage === 0}
                   onClick={() => setCount((c) => Math.max(0, c - 1))}
-                  className="h-full w-24 font-black text-slate-200 bg-slate-700 rounded-xl flex items-center justify-center active:bg-slate-600 active:scale-95 transition-transform shadow-md"
+                  className="h-full w-24 font-black text-slate-200 bg-slate-700 rounded-xl flex items-center justify-center active:bg-slate-600 active:scale-95 transition-transform shadow-md disabled:opacity-40"
                 >
                   ←
                 </button>
                 <span className="text-sm font-black text-slate-300 tracking-wider uppercase">
-                  Page 1 of 2
+                  Page {safePage + 1} of {totalPages}
                 </span>
                 <button
                   type="button"
-                  onClick={() => setCount((c) => c + 1)}
-                  className="h-full w-24 font-black text-slate-200 bg-slate-700 rounded-xl flex items-center justify-center active:bg-slate-600 active:scale-95 transition-transform shadow-md"
+                  disabled={safePage >= totalPages - 1}
+                  onClick={() =>
+                    setCount((c) => Math.min(totalPages - 1, c + 1))
+                  }
+                  className="h-full w-24 font-black text-slate-200 bg-slate-700 rounded-xl flex items-center justify-center active:bg-slate-600 active:scale-95 transition-transform shadow-md disabled:opacity-40"
                 >
                   →
                 </button>
@@ -752,6 +755,7 @@ function PosApp() {
                   onClick={() => {
                     setCurrentView("CATEGORIES");
                     setSelectedCategory(null);
+                    setCount(0);
                   }}
                   className="bg-slate-700 hover:bg-slate-600 text-slate-100 font-black rounded-2xl flex flex-col items-center justify-center gap-1 shadow-xl active:scale-95 transition-transform"
                 >
@@ -764,6 +768,7 @@ function PosApp() {
                     if (currentView === "PRODUCTS") {
                       setCurrentView("CATEGORIES");
                       setSelectedCategory(null);
+                      setCount(0);
                     }
                   }}
                   className="bg-slate-800 hover:bg-slate-700 text-slate-200 font-black rounded-2xl flex flex-col items-center justify-center gap-1 border border-slate-700 shadow-xl active:scale-95 transition-transform"
