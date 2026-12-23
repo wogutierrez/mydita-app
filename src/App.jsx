@@ -52,7 +52,68 @@ function PosApp() {
     initLocalDb();
   }, []);
 
+  const [count, setCount] = useState(0);
+  const [currentView, setCurrentView] = useState("CATEGORIES");
+  const [selectedCategory, setSelectedCategory] = useState(null);
+  const [cart, setCart] = useState([]);
+  const [lastItemAdded, setLastItemAdded] = useState(null);
+  const [isCartOpen, setIsCartOpen] = useState(false);
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
+
+  const [transactions, setTransactions] = useState([]);
+  const [activeShop, setActiveShop] = useState(null);
+  const [dbProducts, setDbProducts] = useState([]);
+  const [purchases, setPurchases] = useState([]);
+  const [expenses, setExpenses] = useState([]);
+
+  const [mode, setMode] = useState("CLERK");
+  const [isOwnerUnlocked, setIsOwnerUnlocked] = useState(false);
+  const [pinInput, setPinInput] = useState("");
+  const [pinError, setPinError] = useState("");
+  const [menuPinInput, setMenuPinInput] = useState("");
+  const [menuPinError, setMenuPinError] = useState("");
+  const [ownerTab, setOwnerTab] = useState("INTAKE"); // "INTAKE" | "EXPENSES" | "BALANCE" | "SHOP"
+
+  const [intakeMode, setIntakeMode] = useState("NEW");
+  const [selectedProductId, setSelectedProductId] = useState("");
+  const [intakeName, setIntakeName] = useState("");
+  const [intakeCategory, setIntakeCategory] = useState(CATEGORIES[0].name);
+  const [intakeBuyPrice, setIntakeBuyPrice] = useState("");
+  const [intakeSellPrice, setIntakeSellPrice] = useState("");
+  const [intakeQty, setIntakeQty] = useState("");
+  const [intakeStatus, setIntakeStatus] = useState("");
+
+  const [expenseTitle, setExpenseTitle] = useState("");
+  const [expenseCategory, setExpenseCategory] = useState("Clerk Salary");
+  const [expenseAmount, setExpenseAmount] = useState("");
+
+  const [balancePeriod, setBalancePeriod] = useState("DAILY");
+
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState(null);
+  const [syncMessage, setSyncMessage] = useState("");
+
+  // Client-only: Join Existing Shop (provisioned by Admin at /admin)
+  const [joinShopId, setJoinShopId] = useState("");
+  const [joinShopPin, setJoinShopPin] = useState("");
+  const [shopStatus, setShopStatus] = useState("");
+  const [isUpdatingShop, setIsUpdatingShop] = useState(false);
+
+  const currentShopId = activeShop?.shopId ?? "shop_local_01";
+
+  useEffect(() => {
+    const stored = localStorage.getItem(`mydita_last_sync_${currentShopId}`);
+    setLastSyncedAt(stored || null);
+    setSyncMessage("");
+  }, [currentShopId]);
+
+  const verifyOwnerPin = (candidatePin) => {
+    const expectedPin = activeShop?.ownerPin || DEFAULT_OWNER_PIN;
+    return String(candidatePin || "").trim() === String(expectedPin);
+  };
+
   const handleClearSales = async () => {
+    if (!isOwnerUnlocked) return;
     const confirmed = window.confirm(
       "Clear all recorded sales from this device? Shop and product data will stay intact.",
     );
@@ -60,9 +121,11 @@ function PosApp() {
 
     await db.sales.clear();
     setTransactions([]);
+    setIsMenuOpen(false);
   };
 
   const handleResetAllData = async () => {
+    if (!isOwnerUnlocked) return;
     const confirmed = window.confirm(
       "Reset ALL local data (shops, products, sales, purchases, expenses) and restore sample data?",
     );
@@ -86,62 +149,9 @@ function PosApp() {
     setCart([]);
     setLastItemAdded(null);
     setIsOwnerUnlocked(false);
+    setIsMenuOpen(false);
     setMode("CLERK");
   };
-
-  const [count, setCount] = useState(0);
-  const [currentView, setCurrentView] = useState("CATEGORIES");
-  const [selectedCategory, setSelectedCategory] = useState(null);
-  const [cart, setCart] = useState([]);
-  const [lastItemAdded, setLastItemAdded] = useState(null);
-  const [isCartOpen, setIsCartOpen] = useState(false);
-
-  const [transactions, setTransactions] = useState([]);
-  const [activeShop, setActiveShop] = useState(null);
-  const [dbProducts, setDbProducts] = useState([]);
-  const [purchases, setPurchases] = useState([]);
-  const [expenses, setExpenses] = useState([]);
-
-  const [mode, setMode] = useState("CLERK");
-  const [isOwnerUnlocked, setIsOwnerUnlocked] = useState(false);
-  const [pinInput, setPinInput] = useState("");
-  const [pinError, setPinError] = useState("");
-  const [ownerTab, setOwnerTab] = useState("INTAKE"); // "INTAKE" | "EXPENSES" | "BALANCE" | "SHOP"
-
-  const [intakeMode, setIntakeMode] = useState("NEW");
-  const [selectedProductId, setSelectedProductId] = useState("");
-  const [intakeName, setIntakeName] = useState("");
-  const [intakeCategory, setIntakeCategory] = useState(CATEGORIES[0].name);
-  const [intakeBuyPrice, setIntakeBuyPrice] = useState("");
-  const [intakeSellPrice, setIntakeSellPrice] = useState("");
-  const [intakeQty, setIntakeQty] = useState("");
-  const [intakeStatus, setIntakeStatus] = useState("");
-
-  const [expenseTitle, setExpenseTitle] = useState("");
-  const [expenseCategory, setExpenseCategory] = useState("Clerk Salary");
-  const [expenseAmount, setExpenseAmount] = useState("");
-
-  const [balancePeriod, setBalancePeriod] = useState("DAILY");
-
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [lastSyncedAt, setLastSyncedAt] = useState(
-    () => localStorage.getItem("mydita_last_sync_shop_local_01") || null,
-  );
-  const [syncMessage, setSyncMessage] = useState("");
-
-  // Client-only: Join Existing Shop (provisioned by Admin at /admin)
-  const [joinShopId, setJoinShopId] = useState("");
-  const [joinShopPin, setJoinShopPin] = useState("");
-  const [shopStatus, setShopStatus] = useState("");
-  const [isUpdatingShop, setIsUpdatingShop] = useState(false);
-
-  const currentShopId = activeShop?.shopId ?? "shop_local_01";
-
-  useEffect(() => {
-    const stored = localStorage.getItem(`mydita_last_sync_${currentShopId}`);
-    setLastSyncedAt(stored || null);
-    setSyncMessage("");
-  }, [currentShopId]);
 
   const shopProducts = useMemo(
     () => dbProducts.filter((item) => item.shopId === currentShopId),
@@ -179,12 +189,9 @@ function PosApp() {
   );
 
   const handleModeToggle = () => {
+    setIsMenuOpen(false);
     if (mode === "OWNER") {
       setMode("CLERK");
-      return;
-    }
-    if (isOwnerUnlocked) {
-      setMode("OWNER");
       return;
     }
     setPinInput("");
@@ -194,8 +201,7 @@ function PosApp() {
 
   const handleUnlockOwner = (e) => {
     e.preventDefault();
-    const expectedPin = activeShop?.ownerPin || DEFAULT_OWNER_PIN;
-    if (pinInput.trim() === String(expectedPin)) {
+    if (verifyOwnerPin(pinInput)) {
       setIsOwnerUnlocked(true);
       setPinError("");
       setPinInput("");
@@ -204,10 +210,24 @@ function PosApp() {
     }
   };
 
+  const handleUnlockFromMenu = (e) => {
+    e.preventDefault();
+    if (verifyOwnerPin(menuPinInput)) {
+      setIsOwnerUnlocked(true);
+      setMenuPinError("");
+      setMenuPinInput("");
+    } else {
+      setMenuPinError("Incorrect PIN.");
+    }
+  };
+
   const handleLockOwner = () => {
     setIsOwnerUnlocked(false);
     setPinInput("");
     setPinError("");
+    setMenuPinInput("");
+    setMenuPinError("");
+    setIsMenuOpen(false);
     setMode("CLERK");
   };
 
@@ -245,18 +265,31 @@ function PosApp() {
   };
 
   const activateShopLocally = async (shopData) => {
+    const resolvedShopId = String(
+      shopData?.shopId || shopData?.id || "",
+    ).trim();
+    if (!resolvedShopId) {
+      throw new Error("Remote shop record is missing shopId.");
+    }
+
+    const normalizedShop = {
+      ...shopData,
+      shopId: resolvedShopId,
+      name: shopData?.name || resolvedShopId,
+    };
+
     const existing = await db.shops
       .where("shopId")
-      .equals(shopData.shopId)
+      .equals(resolvedShopId)
       .first();
 
-    let savedRecord = shopData;
+    let savedRecord = normalizedShop;
     if (existing) {
-      await db.shops.update(existing.id, shopData);
-      savedRecord = { ...existing, ...shopData };
+      await db.shops.update(existing.id, normalizedShop);
+      savedRecord = { ...existing, ...normalizedShop };
     } else {
-      const newId = await db.shops.add(shopData);
-      savedRecord = { ...shopData, id: newId };
+      const newId = await db.shops.add(normalizedShop);
+      savedRecord = { ...normalizedShop, id: newId };
     }
 
     localStorage.setItem("mydita_active_shop_id", savedRecord.shopId);
@@ -561,73 +594,182 @@ function PosApp() {
     };
   }, [balancePeriod, shopSales, shopPurchases, shopExpenses]);
 
+  const syncBadgeText =
+    syncMessage ||
+    (lastSyncedAt
+      ? `Last: ${formatSyncTimestamp(lastSyncedAt)}`
+      : "Local Mode");
+
   return (
-    <div className="h-dvh w-screen overflow-hidden bg-slate-900 text-slate-100 flex flex-col">
-      <header className="h-12 bg-slate-800 border-b border-slate-700 flex items-center justify-between px-3 shrink-0 gap-2">
-        <h1 className="font-bold text-sm sm:text-base tracking-wide shrink-0">
-          Mydita POS
-        </h1>
-        <span className="text-[11px] text-slate-300 truncate max-w-[120px]">
-          {activeShop?.name ?? "Loading..."}
-        </span>
+    <div className="relative h-dvh w-screen overflow-hidden bg-slate-900 text-slate-100 flex flex-col">
+      <header className="h-12 bg-slate-800 border-b border-slate-700 flex items-center justify-between px-2.5 sm:px-3 shrink-0 gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <h1 className="font-bold text-xs sm:text-base tracking-wide shrink-0">
+            Mydita POS
+          </h1>
+          <span className="text-[11px] sm:text-xs text-amber-300/90 font-medium truncate">
+            {activeShop?.name ?? "Loading..."}
+          </span>
+        </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={handleModeToggle}
-            className={`text-[10px] font-bold px-2.5 py-1 rounded transition-colors ${
+            className={`text-[10px] font-bold px-2 py-1 rounded transition-colors ${
               mode === "OWNER"
                 ? "bg-amber-500 text-slate-950 hover:bg-amber-400"
                 : "bg-slate-700 hover:bg-slate-600 text-slate-100"
             }`}
           >
-            {mode === "OWNER" ? "Owner Mode" : "Clerk Mode"}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleClearSales}
-            className="text-[10px] px-2 py-1 rounded bg-slate-700 hover:bg-rose-700 text-slate-200 transition-colors"
-          >
-            Clear Sales
-          </button>
-
-          <button
-            type="button"
-            onClick={handleResetAllData}
-            className="text-[10px] px-2 py-1 rounded bg-slate-700 hover:bg-amber-700 text-slate-200 transition-colors"
-          >
-            Reset Data
+            {mode === "OWNER" ? "Owner" : "Clerk"}
           </button>
 
           <button
             type="button"
             onClick={handleSyncNow}
             disabled={isSyncing}
-            className="text-[10px] font-bold px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white transition-colors"
+            className="text-[10px] font-bold px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white transition-colors"
           >
-            {isSyncing ? "Syncing..." : "Sync Now"}
+            {isSyncing ? "..." : "Sync"}
           </button>
 
-          <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse"></span>
-          <span className="text-[10px] text-slate-400 font-medium hidden sm:inline">
-            {syncMessage ||
-              (lastSyncedAt
-                ? `Last: ${formatSyncTimestamp(lastSyncedAt)}`
-                : "Local Mode")}
+          <span
+            title={syncBadgeText}
+            className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse hidden sm:inline-block"
+          />
+          <span className="text-[10px] text-slate-400 font-medium hidden lg:inline">
+            {syncBadgeText}
           </span>
+
+          <button
+            type="button"
+            aria-label="Open menu"
+            onClick={() => setIsMenuOpen((prev) => !prev)}
+            className="h-7 w-7 rounded bg-slate-700 hover:bg-slate-600 text-slate-100 font-black text-sm flex items-center justify-center"
+          >
+            ⋮
+          </button>
         </div>
       </header>
+
+      {isMenuOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 flex justify-end"
+          onClick={() => setIsMenuOpen(false)}
+        >
+          <aside
+            className="w-72 max-w-[85vw] h-full bg-slate-900 border-l border-slate-700 p-4 flex flex-col gap-4 overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h2 className="text-sm font-black text-slate-100">Menu</h2>
+                <p className="text-[11px] text-slate-400 truncate">
+                  {activeShop?.name ?? "Mydita Local Shop"}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsMenuOpen(false)}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 text-xs font-bold text-slate-300"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-slate-800/80 border border-slate-700 p-3 text-xs space-y-1">
+              <div className="text-slate-400">
+                Shop ID:{" "}
+                <span className="font-mono text-amber-400">
+                  {currentShopId}
+                </span>
+              </div>
+              <div className="text-slate-400">Sync: {syncBadgeText}</div>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={handleModeToggle}
+                className="w-full py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-left text-xs font-bold text-slate-100"
+              >
+                Switch to {mode === "OWNER" ? "Clerk Mode" : "Owner Mode"}
+              </button>
+              {isOwnerUnlocked && (
+                <button
+                  type="button"
+                  onClick={handleLockOwner}
+                  className="w-full py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-left text-xs font-bold text-amber-300"
+                >
+                  Lock Owner PIN
+                </button>
+              )}
+            </div>
+
+            <div className="border-t border-slate-800 pt-3 flex flex-col gap-2.5">
+              <h3 className="text-[11px] font-bold uppercase tracking-wider text-rose-400">
+                Protected Actions
+              </h3>
+
+              {!isOwnerUnlocked ? (
+                <form
+                  onSubmit={handleUnlockFromMenu}
+                  className="rounded-xl bg-slate-800/80 border border-slate-700 p-3 flex flex-col gap-2"
+                >
+                  <p className="text-[11px] text-slate-400">
+                    Enter Owner PIN to unlock destructive actions.
+                  </p>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    value={menuPinInput}
+                    onChange={(e) => setMenuPinInput(e.target.value)}
+                    placeholder="Owner PIN"
+                    className="rounded-lg bg-slate-900 border border-slate-600 px-2.5 py-1.5 text-xs"
+                  />
+                  {menuPinError && (
+                    <p className="text-[11px] text-rose-400">{menuPinError}</p>
+                  )}
+                  <button
+                    type="submit"
+                    className="py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold text-xs"
+                  >
+                    Unlock Actions
+                  </button>
+                </form>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleClearSales}
+                    className="w-full py-2.5 px-3 rounded-xl bg-rose-950/70 hover:bg-rose-900 border border-rose-800 text-left text-xs font-bold text-rose-200"
+                  >
+                    Clear Sales (Device Only)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetAllData}
+                    className="w-full py-2.5 px-3 rounded-xl bg-amber-950/70 hover:bg-amber-900 border border-amber-800 text-left text-xs font-bold text-amber-200"
+                  >
+                    Reset All Local Data
+                  </button>
+                </>
+              )}
+            </div>
+          </aside>
+        </div>
+      )}
 
       {mode === "CLERK" ? (
         <>
           <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            <section className="h-[10%] bg-slate-850 border-b border-slate-700 flex items-center justify-between px-4 py-1 shrink-0">
-              <div className="flex flex-col">
+            <section className="h-[11%] min-h-[52px] bg-slate-850 border-b border-slate-700 flex items-center justify-between px-3 sm:px-4 py-1 shrink-0">
+              <div className="flex flex-col min-w-0 pr-2">
                 <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
                   Last Item Added
                 </span>
-                <div className="text-sm font-bold text-slate-200">
+                <div className="text-xs sm:text-sm font-bold text-slate-200 truncate">
                   {lastItemAdded ? (
                     <span>
                       {cart.find((item) => item.id === lastItemAdded.id)
@@ -641,24 +783,24 @@ function PosApp() {
                   )}
                 </div>
               </div>
-              <div className="text-right flex flex-col items-end">
+              <div className="text-right flex flex-col items-end shrink-0">
                 <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
                   Total Order
                 </span>
-                <span className="text-2xl font-black text-emerald-400 leading-tight">
+                <span className="text-xl sm:text-2xl font-black text-emerald-400 leading-tight">
                   ${cartTotal.toFixed(2)}
                 </span>
               </div>
             </section>
 
-            <section className="flex-1 min-h-0 bg-slate-900 flex flex-col justify-between p-3 overflow-hidden">
-              <p className="text-xs font-bold text-slate-400 mb-1.5 uppercase tracking-wider shrink-0">
+            <section className="flex-1 min-h-0 bg-slate-900 flex flex-col justify-between p-2 sm:p-3 overflow-hidden">
+              <p className="text-[11px] sm:text-xs font-bold text-slate-400 mb-1.5 uppercase tracking-wider shrink-0 truncate">
                 {currentView === "CATEGORIES"
                   ? "Select Category"
                   : `Category: ${selectedCategory}`}
               </p>
 
-              <div className="h-[65%] grid grid-cols-3 grid-rows-3 gap-2 mb-2 overflow-hidden">
+              <div className="h-[65%] grid grid-cols-3 grid-rows-3 gap-1.5 sm:gap-2 mb-2 overflow-hidden">
                 {visibleItems.map((item) => {
                   const qtyInCart =
                     cart.find((cartItem) => cartItem.id === item.id)
@@ -686,28 +828,28 @@ function PosApp() {
                         isOutOfStock
                           ? "bg-slate-800 text-slate-500 opacity-60 cursor-not-allowed"
                           : item.color
-                      } w-full h-full rounded-2xl p-3 flex flex-col justify-between items-start font-black text-sm sm:text-base shadow-lg active:scale-95 transition-transform`}
+                      } w-full h-full rounded-xl sm:rounded-2xl p-2 sm:p-3 flex flex-col justify-between items-start font-black text-xs sm:text-base shadow-lg active:scale-95 transition-transform`}
                     >
                       {currentView === "PRODUCTS" ? (
                         <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                          className={`text-[9px] sm:text-[10px] font-bold px-1.5 sm:px-2 py-0.5 rounded-full ${
                             remainingStock <= 0
                               ? "bg-rose-950 text-rose-300"
                               : "bg-black/30 text-white"
                           }`}
                         >
                           {remainingStock <= 0
-                            ? "Out of stock"
+                            ? "Out"
                             : `Stock: ${remainingStock}`}
                         </span>
                       ) : (
-                        <span></span>
+                        <span />
                       )}
 
                       <span className="leading-tight break-words text-left">
                         {item.name}
                         {currentView === "PRODUCTS" && (
-                          <span className="block text-[11px] font-normal opacity-85 mt-0.5">
+                          <span className="block text-[10px] sm:text-[11px] font-normal opacity-85 mt-0.5">
                             ${displayPrice.toFixed(2)}
                           </span>
                         )}
@@ -717,16 +859,16 @@ function PosApp() {
                 })}
               </div>
 
-              <div className="h-[13%] bg-slate-800 rounded-2xl flex items-center justify-between p-2 mb-2 border border-slate-700 shrink-0">
+              <div className="h-[13%] min-h-[44px] bg-slate-800 rounded-xl sm:rounded-2xl flex items-center justify-between p-1.5 sm:p-2 mb-2 border border-slate-700 shrink-0">
                 <button
                   type="button"
                   disabled={safePage === 0}
                   onClick={() => setCount((c) => Math.max(0, c - 1))}
-                  className="h-full w-24 font-black text-slate-200 bg-slate-700 rounded-xl flex items-center justify-center active:bg-slate-600 active:scale-95 transition-transform shadow-md disabled:opacity-40"
+                  className="h-full w-16 sm:w-24 font-black text-slate-200 bg-slate-700 rounded-lg sm:rounded-xl flex items-center justify-center active:bg-slate-600 active:scale-95 transition-transform shadow-md disabled:opacity-40"
                 >
                   ←
                 </button>
-                <span className="text-sm font-black text-slate-300 tracking-wider uppercase">
+                <span className="text-xs sm:text-sm font-black text-slate-300 tracking-wider uppercase">
                   Page {safePage + 1} of {totalPages}
                 </span>
                 <button
@@ -735,19 +877,19 @@ function PosApp() {
                   onClick={() =>
                     setCount((c) => Math.min(totalPages - 1, c + 1))
                   }
-                  className="h-full w-24 font-black text-slate-200 bg-slate-700 rounded-xl flex items-center justify-center active:bg-slate-600 active:scale-95 transition-transform shadow-md disabled:opacity-40"
+                  className="h-full w-16 sm:w-24 font-black text-slate-200 bg-slate-700 rounded-lg sm:rounded-xl flex items-center justify-center active:bg-slate-600 active:scale-95 transition-transform shadow-md disabled:opacity-40"
                 >
                   →
                 </button>
               </div>
 
-              <div className="h-[18%] grid grid-cols-3 gap-2 shrink-0">
+              <div className="h-[18%] min-h-[54px] grid grid-cols-3 gap-1.5 sm:gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setIsCartOpen(true)}
-                  className="bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-2xl flex flex-col items-center justify-center gap-1 shadow-xl active:scale-95 transition-transform"
+                  className="bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-xl sm:rounded-2xl flex flex-col items-center justify-center gap-1 shadow-xl active:scale-95 transition-transform"
                 >
-                  <span className="text-base">Pay</span>
+                  <span className="text-sm sm:text-base">Pay</span>
                 </button>
 
                 <button
@@ -757,9 +899,9 @@ function PosApp() {
                     setSelectedCategory(null);
                     setCount(0);
                   }}
-                  className="bg-slate-700 hover:bg-slate-600 text-slate-100 font-black rounded-2xl flex flex-col items-center justify-center gap-1 shadow-xl active:scale-95 transition-transform"
+                  className="bg-slate-700 hover:bg-slate-600 text-slate-100 font-black rounded-xl sm:rounded-2xl flex flex-col items-center justify-center gap-1 shadow-xl active:scale-95 transition-transform"
                 >
-                  <span className="text-base">Home</span>
+                  <span className="text-sm sm:text-base">Home</span>
                 </button>
 
                 <button
@@ -771,18 +913,18 @@ function PosApp() {
                       setCount(0);
                     }
                   }}
-                  className="bg-slate-800 hover:bg-slate-700 text-slate-200 font-black rounded-2xl flex flex-col items-center justify-center gap-1 border border-slate-700 shadow-xl active:scale-95 transition-transform"
+                  className="bg-slate-800 hover:bg-slate-700 text-slate-200 font-black rounded-xl sm:rounded-2xl flex flex-col items-center justify-center gap-1 border border-slate-700 shadow-xl active:scale-95 transition-transform"
                 >
-                  <span className="text-base">Back</span>
+                  <span className="text-sm sm:text-base">Back</span>
                 </button>
               </div>
             </section>
           </main>
 
           {isCartOpen && (
-            <div className="absolute inset-0 bg-slate-900/95 backdrop-blur-md z-50 flex flex-col p-4 overflow-hidden">
+            <div className="absolute inset-0 bg-slate-900/95 backdrop-blur-md z-50 flex flex-col p-3 sm:p-4 overflow-hidden">
               <div className="flex items-center justify-between pb-3 border-b border-slate-700 shrink-0">
-                <h2 className="text-lg font-black tracking-wide text-slate-100">
+                <h2 className="text-base sm:text-lg font-black tracking-wide text-slate-100">
                   Review Order (
                   {cart.reduce((sum, item) => sum + item.quantity, 0)} items)
                 </h2>
@@ -854,7 +996,7 @@ function PosApp() {
                   <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
                     Total Due:
                   </span>
-                  <span className="text-3xl font-black text-emerald-400">
+                  <span className="text-2xl sm:text-3xl font-black text-emerald-400">
                     ${cartTotal.toFixed(2)}
                   </span>
                 </div>
@@ -945,7 +1087,7 @@ function PosApp() {
                     setLastItemAdded(null);
                     setIsCartOpen(false);
                   }}
-                  className="w-full py-4 bg-emerald-600 disabled:bg-slate-800 disabled:text-slate-600 hover:bg-emerald-500 text-white font-black text-base uppercase tracking-wider rounded-2xl shadow-2xl"
+                  className="w-full py-3.5 sm:py-4 bg-emerald-600 disabled:bg-slate-800 disabled:text-slate-600 hover:bg-emerald-500 text-white font-black text-sm sm:text-base uppercase tracking-wider rounded-2xl shadow-2xl"
                 >
                   Confirm Transaction
                 </button>
@@ -994,12 +1136,12 @@ function PosApp() {
         </main>
       ) : (
         <main className="flex-1 min-h-0 flex flex-col p-3 gap-3 overflow-y-auto bg-slate-900">
-          <div className="rounded-xl bg-slate-800 border border-slate-700 p-3 flex flex-wrap items-center justify-between gap-2 shrink-0">
-            <div>
-              <h2 className="text-sm font-bold text-amber-400">
+          <div className="rounded-xl bg-slate-800 border border-slate-700 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shrink-0">
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-amber-400 truncate">
                 Owner Console — {activeShop?.name ?? "Mydita Local Shop"}
               </h2>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-slate-400 truncate">
                 ID:{" "}
                 <span className="font-mono text-slate-200">
                   {currentShopId}
@@ -1007,13 +1149,13 @@ function PosApp() {
                 • {shopProducts.length} products • {shopSales.length} receipts
               </p>
             </div>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 shrink-0">
               {["INTAKE", "EXPENSES", "BALANCE", "SHOP"].map((tab) => (
                 <button
                   key={tab}
                   type="button"
                   onClick={() => setOwnerTab(tab)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap ${
                     ownerTab === tab
                       ? "bg-amber-500 text-slate-950"
                       : "bg-slate-700 text-slate-200"
@@ -1031,7 +1173,7 @@ function PosApp() {
               <button
                 type="button"
                 onClick={handleLockOwner}
-                className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-600 text-xs font-semibold text-slate-300"
+                className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-600 text-xs font-semibold text-slate-300 whitespace-nowrap"
               >
                 Lock
               </button>
