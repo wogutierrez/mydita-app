@@ -14,6 +14,13 @@ function getCurrentMonthKey(isoOrDate = new Date()) {
   return `${d.getFullYear()}-${month}`;
 }
 
+function getTodayDateKey(isoOrDate = new Date()) {
+  const d = new Date(isoOrDate);
+  if (Number.isNaN(d.getTime())) return "1970-01-01";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 function PosApp() {
   useEffect(() => {
     async function initLocalDb() {
@@ -33,18 +40,25 @@ function PosApp() {
           setActiveShop(shopsFromDb[0]);
         }
 
-        const [savedSales, productsFromDb, savedPurchases, savedExpenses] =
-          await Promise.all([
-            db.sales.toArray(),
-            db.products.toArray(),
-            db.purchases ? db.purchases.toArray() : Promise.resolve([]),
-            db.expenses ? db.expenses.toArray() : Promise.resolve([]),
-          ]);
+        const [
+          savedSales,
+          productsFromDb,
+          savedPurchases,
+          savedExpenses,
+          savedCashLogs,
+        ] = await Promise.all([
+          db.sales.toArray(),
+          db.products.toArray(),
+          db.purchases ? db.purchases.toArray() : Promise.resolve([]),
+          db.expenses ? db.expenses.toArray() : Promise.resolve([]),
+          db.cashLogs ? db.cashLogs.toArray() : Promise.resolve([]),
+        ]);
 
         setTransactions(savedSales);
         setDbProducts(productsFromDb);
         setPurchases(savedPurchases);
         setExpenses(savedExpenses);
+        setCashLogs(savedCashLogs);
       } catch (err) {
         console.error("IndexedDB init/seed error:", err);
       }
@@ -59,12 +73,14 @@ function PosApp() {
   const [lastItemAdded, setLastItemAdded] = useState(null);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [isClerkIntakeOpen, setIsClerkIntakeOpen] = useState(false);
 
   const [transactions, setTransactions] = useState([]);
   const [activeShop, setActiveShop] = useState(null);
   const [dbProducts, setDbProducts] = useState([]);
   const [purchases, setPurchases] = useState([]);
   const [expenses, setExpenses] = useState([]);
+  const [cashLogs, setCashLogs] = useState([]);
 
   const [mode, setMode] = useState("CLERK");
   const [isOwnerUnlocked, setIsOwnerUnlocked] = useState(false);
@@ -72,7 +88,7 @@ function PosApp() {
   const [pinError, setPinError] = useState("");
   const [menuPinInput, setMenuPinInput] = useState("");
   const [menuPinError, setMenuPinError] = useState("");
-  const [ownerTab, setOwnerTab] = useState("INTAKE"); // "INTAKE" | "EXPENSES" | "BALANCE" | "SHOP"
+  const [ownerTab, setOwnerTab] = useState("BALANCE"); // "BALANCE" | "INTAKE" | "EXPENSES" | "SHOP"
 
   const [intakeMode, setIntakeMode] = useState("NEW");
   const [selectedProductId, setSelectedProductId] = useState("");
@@ -82,6 +98,10 @@ function PosApp() {
   const [intakeSellPrice, setIntakeSellPrice] = useState("");
   const [intakeQty, setIntakeQty] = useState("");
   const [intakeStatus, setIntakeStatus] = useState("");
+
+  const [openingFloatInput, setOpeningFloatInput] = useState("");
+  const [actualCashInput, setActualCashInput] = useState("");
+  const [cashLogStatus, setCashLogStatus] = useState("");
 
   const [expenseTitle, setExpenseTitle] = useState("");
   const [expenseCategory, setExpenseCategory] = useState("Clerk Salary");
@@ -100,6 +120,7 @@ function PosApp() {
   const [isUpdatingShop, setIsUpdatingShop] = useState(false);
 
   const currentShopId = activeShop?.shopId ?? "shop_local_01";
+  const todayKey = getTodayDateKey();
 
   useEffect(() => {
     const stored = localStorage.getItem(`mydita_last_sync_${currentShopId}`);
@@ -127,7 +148,7 @@ function PosApp() {
   const handleResetAllData = async () => {
     if (!isOwnerUnlocked) return;
     const confirmed = window.confirm(
-      "Reset ALL local data (shops, products, sales, purchases, expenses) and restore sample data?",
+      "Reset ALL local data (shops, products, sales, purchases, expenses, cash logs) and restore sample data?",
     );
     if (!confirmed) return;
 
@@ -146,6 +167,7 @@ function PosApp() {
     setTransactions([]);
     setPurchases([]);
     setExpenses([]);
+    setCashLogs([]);
     setCart([]);
     setLastItemAdded(null);
     setIsOwnerUnlocked(false);
@@ -169,6 +191,29 @@ function PosApp() {
     () => expenses.filter((row) => row.shopId === currentShopId),
     [expenses, currentShopId],
   );
+  const shopCashLogs = useMemo(
+    () => cashLogs.filter((row) => row.shopId === currentShopId),
+    [cashLogs, currentShopId],
+  );
+
+  const todayCashLog = useMemo(
+    () => shopCashLogs.find((c) => c.dateKey === todayKey) ?? null,
+    [shopCashLogs, todayKey],
+  );
+
+  useEffect(() => {
+    setOpeningFloatInput(
+      todayCashLog?.openingFloat !== undefined
+        ? String(todayCashLog.openingFloat)
+        : "",
+    );
+    setActualCashInput(
+      todayCashLog?.actualCash !== undefined &&
+        todayCashLog?.actualCash !== null
+        ? String(todayCashLog.actualCash)
+        : "",
+    );
+  }, [todayCashLog]);
 
   const PAGE_SIZE = 9;
   const gridItems = useMemo(
@@ -190,6 +235,7 @@ function PosApp() {
 
   const handleModeToggle = () => {
     setIsMenuOpen(false);
+    setIsClerkIntakeOpen(false);
     if (mode === "OWNER") {
       setMode("CLERK");
       return;
@@ -242,18 +288,25 @@ function PosApp() {
         mode: syncMode,
       });
 
-      const [savedSales, productsFromDb, savedPurchases, savedExpenses] =
-        await Promise.all([
-          db.sales.toArray(),
-          db.products.toArray(),
-          db.purchases ? db.purchases.toArray() : Promise.resolve([]),
-          db.expenses ? db.expenses.toArray() : Promise.resolve([]),
-        ]);
+      const [
+        savedSales,
+        productsFromDb,
+        savedPurchases,
+        savedExpenses,
+        savedCashLogs,
+      ] = await Promise.all([
+        db.sales.toArray(),
+        db.products.toArray(),
+        db.purchases ? db.purchases.toArray() : Promise.resolve([]),
+        db.expenses ? db.expenses.toArray() : Promise.resolve([]),
+        db.cashLogs ? db.cashLogs.toArray() : Promise.resolve([]),
+      ]);
 
       setTransactions(savedSales);
       setDbProducts(productsFromDb);
       setPurchases(savedPurchases);
       setExpenses(savedExpenses);
+      setCashLogs(savedCashLogs);
       setLastSyncedAt(result.lastUpdated);
       setSyncMessage(`Synced (${result.pushed}↑ / ${result.pulled}↓)`);
     } catch (err) {
@@ -265,7 +318,8 @@ function PosApp() {
   };
 
   const handleSyncNow = async () => {
-    const effectiveMode = mode === "OWNER" && isOwnerUnlocked ? "OWNER" : "CLERK";
+    const effectiveMode =
+      mode === "OWNER" && isOwnerUnlocked ? "OWNER" : "CLERK";
     await runSyncForShop(currentShopId, effectiveMode);
   };
 
@@ -320,13 +374,49 @@ function PosApp() {
       setShopStatus(
         `Connected to "${joined.name}" (ID: ${joined.shopId}). Syncing shop data...`,
       );
-      await runSyncForShop(joinedShopId, "CLERK");
+      await runSyncForShop(joinedShopId, "OWNER");
     } catch (err) {
       console.error("Join shop error:", err);
       setShopStatus(err.message || "Could not join shop.");
     } finally {
       setIsUpdatingShop(false);
     }
+  };
+
+  const handleSaveCashLog = async ({ openingFloat, actualCash }) => {
+    setCashLogStatus("");
+    const cashLogId = `${currentShopId}_${todayKey}`;
+    const existing = await db.cashLogs
+      .where("cashLogId")
+      .equals(cashLogId)
+      .first();
+
+    const record = {
+      cashLogId,
+      shopId: currentShopId,
+      dateKey: todayKey,
+      openingFloat:
+        openingFloat !== undefined
+          ? Number.parseFloat(openingFloat) || 0
+          : (existing?.openingFloat ?? 0),
+      actualCash:
+        actualCash !== undefined && actualCash !== ""
+          ? Number.parseFloat(actualCash) || 0
+          : actualCash === ""
+            ? null
+            : (existing?.actualCash ?? null),
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (existing) {
+      await db.cashLogs.update(existing.id, record);
+    } else {
+      await db.cashLogs.add(record);
+    }
+
+    const updated = await db.cashLogs.toArray();
+    setCashLogs(updated);
+    setCashLogStatus("Saved daily cash drawer record.");
   };
 
   const addToCart = (product) => {
@@ -487,7 +577,7 @@ function PosApp() {
       setIntakeQty("");
       if (intakeMode === "NEW") setIntakeName("");
       setIntakeStatus(
-        `Saved ${parsedQty} × ${targetName} (Spend: $${totalCost.toFixed(2)}).`,
+        `Saved ${parsedQty} × ${targetName} (Paid out: $${totalCost.toFixed(2)}).`,
       );
     } catch (err) {
       console.error("Intake save error:", err);
@@ -553,6 +643,35 @@ function PosApp() {
       inWindow(p.timestamp),
     );
 
+    // Today's exact cash drawer reconciliation (always calendar day)
+    const todaySales = shopSales.filter(
+      (s) => getTodayDateKey(s.timestamp) === todayKey,
+    );
+    const todayPurchases = shopPurchases.filter(
+      (p) => getTodayDateKey(p.timestamp) === todayKey,
+    );
+    const todayCashSales = todaySales.reduce(
+      (sum, s) => sum + Number(s.total ?? s.totalAmount ?? 0),
+      0,
+    );
+    const todaySupplierPayouts = todayPurchases.reduce(
+      (sum, p) =>
+        sum +
+        Number(
+          p.totalCost ?? p.totalSpend ?? (p.buyPrice ?? 0) * (p.quantity ?? 0),
+        ),
+      0,
+    );
+    const openingFloat = Number(todayCashLog?.openingFloat ?? 0);
+    const expectedCash = openingFloat + todayCashSales - todaySupplierPayouts;
+    const actualCash =
+      todayCashLog?.actualCash !== undefined &&
+      todayCashLog?.actualCash !== null
+        ? Number(todayCashLog.actualCash)
+        : null;
+    const cashDifference =
+      actualCash !== null ? actualCash - expectedCash : null;
+
     let revenue = 0;
     let cogs = 0;
     const itemCounts = new Map();
@@ -603,14 +722,175 @@ function PosApp() {
       grossProfit,
       netBalance,
       topItems,
+      openingFloat,
+      todayCashSales,
+      todaySupplierPayouts,
+      expectedCash,
+      actualCash,
+      cashDifference,
     };
-  }, [balancePeriod, shopSales, shopPurchases, shopExpenses]);
+  }, [
+    balancePeriod,
+    shopSales,
+    shopPurchases,
+    shopExpenses,
+    todayCashLog,
+    todayKey,
+  ]);
 
   const syncBadgeText =
     syncMessage ||
     (lastSyncedAt
       ? `Last: ${formatSyncTimestamp(lastSyncedAt)}`
       : "Local Mode");
+
+  // Reusable Stock Intake / Supplier Payout Form (used in both Clerk Mode and Owner Mode)
+  const renderIntakeForm = (showTable = true) => (
+    <div className="flex flex-col gap-3">
+      <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={() => setIntakeMode("NEW")}
+          className={`px-3 py-1 rounded-lg text-xs font-bold ${
+            intakeMode === "NEW"
+              ? "bg-emerald-600 text-white"
+              : "bg-slate-700 text-slate-300"
+          }`}
+        >
+          + New Product
+        </button>
+        <button
+          type="button"
+          onClick={() => setIntakeMode("RESTOCK")}
+          className={`px-3 py-1 rounded-lg text-xs font-bold ${
+            intakeMode === "RESTOCK"
+              ? "bg-emerald-600 text-white"
+              : "bg-slate-700 text-slate-300"
+          }`}
+        >
+          Restock Existing
+        </button>
+      </div>
+
+      <form
+        onSubmit={handleSaveIntake}
+        className="grid grid-cols-1 sm:grid-cols-2 gap-2"
+      >
+        {intakeMode === "RESTOCK" ? (
+          <select
+            value={selectedProductId}
+            onChange={(e) => handleSelectRestockProduct(e.target.value)}
+            className="sm:col-span-2 rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
+          >
+            <option value="">Select product to restock...</option>
+            {shopProducts.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} (Stock: {p.stock ?? 0})
+              </option>
+            ))}
+          </select>
+        ) : (
+          <>
+            <input
+              type="text"
+              value={intakeName}
+              onChange={(e) => setIntakeName(e.target.value)}
+              placeholder="Product name (e.g., Mazoe 2L)"
+              className="rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
+            />
+            <select
+              value={intakeCategory}
+              onChange={(e) => setIntakeCategory(e.target.value)}
+              className="rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
+            >
+              {CATEGORIES.map((c) => (
+                <option key={c.id} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
+
+        <input
+          type="number"
+          step="0.01"
+          value={intakeBuyPrice}
+          onChange={(e) => setIntakeBuyPrice(e.target.value)}
+          placeholder="Buy price (supplier cost)"
+          className="rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
+        />
+        <input
+          type="number"
+          step="0.01"
+          value={intakeSellPrice}
+          onChange={(e) => setIntakeSellPrice(e.target.value)}
+          placeholder="Sell price (retail)"
+          className="rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
+        />
+        <input
+          type="number"
+          value={intakeQty}
+          onChange={(e) => setIntakeQty(e.target.value)}
+          placeholder="Quantity received"
+          className="rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
+        />
+
+        <div className="rounded-lg bg-slate-900/80 border border-slate-700 px-3 py-2 text-xs flex items-center justify-between">
+          <span>
+            Profit:{" "}
+            <strong className="text-emerald-400">
+              ${unitProfit.toFixed(2)}
+            </strong>
+          </span>
+          <span>
+            Margin:{" "}
+            <strong className="text-amber-400">{marginPct.toFixed(1)}%</strong>
+          </span>
+        </div>
+
+        <button
+          type="submit"
+          className="sm:col-span-2 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-bold text-xs text-white"
+        >
+          Save Stock &amp; Cash Payout (${(parsedBuy * parsedQty).toFixed(2)})
+        </button>
+      </form>
+
+      {intakeStatus && (
+        <p className="text-xs text-emerald-300">{intakeStatus}</p>
+      )}
+
+      {showTable && (
+        <div className="overflow-x-auto border-t border-slate-700 pt-2">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="text-slate-400 border-b border-slate-700">
+                <th className="py-1">Item</th>
+                <th className="py-1">Stock</th>
+                <th className="py-1">Buy</th>
+                <th className="py-1">Sell</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shopProducts.map((p) => (
+                <tr key={p.id} className="border-b border-slate-800">
+                  <td className="py-1.5 font-medium">{p.name}</td>
+                  <td className="py-1.5">{p.stock ?? 0}</td>
+                  <td className="py-1.5">
+                    ${Number(p.buyPrice ?? 0).toFixed(2)}
+                  </td>
+                  <td className="py-1.5 text-emerald-400">
+                    ${Number(p.sellPrice ?? p.price ?? 0).toFixed(2)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div className="relative h-dvh w-screen overflow-hidden bg-slate-900 text-slate-100 flex flex-col">
@@ -895,13 +1175,25 @@ function PosApp() {
                 </button>
               </div>
 
-              <div className="h-[18%] min-h-[54px] grid grid-cols-3 gap-1.5 sm:gap-2 shrink-0">
+              <div className="h-[18%] min-h-[54px] grid grid-cols-4 gap-1.5 sm:gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setIsCartOpen(true)}
                   className="bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-xl sm:rounded-2xl flex flex-col items-center justify-center gap-1 shadow-xl active:scale-95 transition-transform"
                 >
-                  <span className="text-sm sm:text-base">Pay</span>
+                  <span className="text-xs sm:text-sm">Pay</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIntakeStatus("");
+                    setCashLogStatus("");
+                    setIsClerkIntakeOpen(true);
+                  }}
+                  className="bg-amber-600 hover:bg-amber-500 text-white font-black rounded-xl sm:rounded-2xl flex flex-col items-center justify-center gap-1 shadow-xl active:scale-95 transition-transform"
+                >
+                  <span className="text-xs sm:text-sm">+ Stock</span>
                 </button>
 
                 <button
@@ -913,7 +1205,7 @@ function PosApp() {
                   }}
                   className="bg-slate-700 hover:bg-slate-600 text-slate-100 font-black rounded-xl sm:rounded-2xl flex flex-col items-center justify-center gap-1 shadow-xl active:scale-95 transition-transform"
                 >
-                  <span className="text-sm sm:text-base">Home</span>
+                  <span className="text-xs sm:text-sm">Home</span>
                 </button>
 
                 <button
@@ -927,11 +1219,68 @@ function PosApp() {
                   }}
                   className="bg-slate-800 hover:bg-slate-700 text-slate-200 font-black rounded-xl sm:rounded-2xl flex flex-col items-center justify-center gap-1 border border-slate-700 shadow-xl active:scale-95 transition-transform"
                 >
-                  <span className="text-sm sm:text-base">Back</span>
+                  <span className="text-xs sm:text-sm">Back</span>
                 </button>
               </div>
             </section>
           </main>
+
+          {isClerkIntakeOpen && (
+            <div className="absolute inset-0 bg-slate-900/95 backdrop-blur-md z-50 flex flex-col p-3 sm:p-4 overflow-y-auto gap-4">
+              <div className="flex items-center justify-between pb-2 border-b border-slate-700 shrink-0">
+                <div>
+                  <h2 className="text-base font-black text-amber-400">
+                    Daily Stock &amp; Cash Drawer
+                  </h2>
+                  <p className="text-[11px] text-slate-400">
+                    Record supplier deliveries paid from till &amp; opening cash
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsClerkIntakeOpen(false)}
+                  className="px-3 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-xl font-bold text-xs text-slate-300"
+                >
+                  ✕ Close
+                </button>
+              </div>
+
+              <div className="rounded-xl bg-slate-800 border border-slate-700 p-3 flex flex-col gap-2">
+                <h3 className="text-xs font-bold text-sky-400 uppercase tracking-wider">
+                  Opening Cash Float ({todayKey})
+                </h3>
+                <div className="flex gap-2">
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={openingFloatInput}
+                    onChange={(e) => setOpeningFloatInput(e.target.value)}
+                    placeholder="Cash in till at start of day ($)"
+                    className="flex-1 rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSaveCashLog({ openingFloat: openingFloatInput })
+                    }
+                    className="px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs"
+                  >
+                    Save Float
+                  </button>
+                </div>
+                {cashLogStatus && (
+                  <p className="text-xs text-emerald-300">{cashLogStatus}</p>
+                )}
+              </div>
+
+              <div className="rounded-xl bg-slate-800 border border-slate-700 p-3">
+                <h3 className="text-xs font-bold text-emerald-400 uppercase tracking-wider mb-2">
+                  Receive Stock / Pay Supplier
+                </h3>
+                {renderIntakeForm(false)}
+              </div>
+            </div>
+          )}
 
           {isCartOpen && (
             <div className="absolute inset-0 bg-slate-900/95 backdrop-blur-md z-50 flex flex-col p-3 sm:p-4 overflow-hidden">
@@ -1117,8 +1466,8 @@ function PosApp() {
               Owner Mode PIN
             </h2>
             <p className="text-xs text-slate-400">
-              Enter your shop PIN (default: {DEFAULT_OWNER_PIN}) to manage
-              intake, overhead, profit reports, and Shop ID.
+              Enter your shop PIN (default: {DEFAULT_OWNER_PIN}) to view cash
+              reconciliation, profit reports, expenses, and Shop ID.
             </p>
             <input
               type="password"
@@ -1162,7 +1511,7 @@ function PosApp() {
               </p>
             </div>
             <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 shrink-0">
-              {["INTAKE", "EXPENSES", "BALANCE", "SHOP"].map((tab) => (
+              {["BALANCE", "INTAKE", "EXPENSES", "SHOP"].map((tab) => (
                 <button
                   key={tab}
                   type="button"
@@ -1173,12 +1522,12 @@ function PosApp() {
                       : "bg-slate-700 text-slate-200"
                   }`}
                 >
-                  {tab === "INTAKE"
-                    ? "[ INTAKE ]"
-                    : tab === "EXPENSES"
-                      ? "Expenses"
-                      : tab === "BALANCE"
-                        ? "Balance"
+                  {tab === "BALANCE"
+                    ? "Cash & Balance"
+                    : tab === "INTAKE"
+                      ? "Stock"
+                      : tab === "EXPENSES"
+                        ? "Expenses"
                         : "Shop"}
                 </button>
               ))}
@@ -1192,150 +1541,168 @@ function PosApp() {
             </div>
           </div>
 
-          {ownerTab === "INTAKE" && (
+          {ownerTab === "BALANCE" && (
             <section className="rounded-xl bg-slate-800 border border-slate-700 p-3 flex flex-col gap-3">
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIntakeMode("NEW")}
-                  className={`px-3 py-1 rounded-lg text-xs font-bold ${
-                    intakeMode === "NEW"
-                      ? "bg-emerald-600 text-white"
-                      : "bg-slate-700 text-slate-300"
-                  }`}
-                >
-                  + New Product
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIntakeMode("RESTOCK")}
-                  className={`px-3 py-1 rounded-lg text-xs font-bold ${
-                    intakeMode === "RESTOCK"
-                      ? "bg-emerald-600 text-white"
-                      : "bg-slate-700 text-slate-300"
-                  }`}
-                >
-                  Restock Existing
-                </button>
-              </div>
-
-              <form
-                onSubmit={handleSaveIntake}
-                className="grid grid-cols-1 sm:grid-cols-2 gap-2"
-              >
-                {intakeMode === "RESTOCK" ? (
-                  <select
-                    value={selectedProductId}
-                    onChange={(e) => handleSelectRestockProduct(e.target.value)}
-                    className="sm:col-span-2 rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
-                  >
-                    <option value="">Select product to restock...</option>
-                    {shopProducts.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} (Stock: {p.stock ?? 0})
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <>
-                    <input
-                      type="text"
-                      value={intakeName}
-                      onChange={(e) => setIntakeName(e.target.value)}
-                      placeholder="Product name (e.g., Mazoe 2L)"
-                      className="rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
-                    />
-                    <select
-                      value={intakeCategory}
-                      onChange={(e) => setIntakeCategory(e.target.value)}
-                      className="rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
-                    >
-                      {CATEGORIES.map((c) => (
-                        <option key={c.id} value={c.name}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  </>
-                )}
-
-                <input
-                  type="number"
-                  step="0.01"
-                  value={intakeBuyPrice}
-                  onChange={(e) => setIntakeBuyPrice(e.target.value)}
-                  placeholder="Buy price (cost)"
-                  className="rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
-                />
-                <input
-                  type="number"
-                  step="0.01"
-                  value={intakeSellPrice}
-                  onChange={(e) => setIntakeSellPrice(e.target.value)}
-                  placeholder="Sell price (retail)"
-                  className="rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
-                />
-                <input
-                  type="number"
-                  value={intakeQty}
-                  onChange={(e) => setIntakeQty(e.target.value)}
-                  placeholder="Quantity incoming"
-                  className="rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
-                />
-
-                <div className="rounded-lg bg-slate-900/80 border border-slate-700 px-3 py-2 text-xs flex items-center justify-between">
-                  <span>
-                    Profit:{" "}
-                    <strong className="text-emerald-400">
-                      ${unitProfit.toFixed(2)}
+              {/* End-of-Day Cash Reconciliation */}
+              <div className="rounded-xl bg-slate-900/90 border border-sky-700/50 p-3 flex flex-col gap-2 text-xs">
+                <h3 className="font-bold text-sky-400 uppercase tracking-wider">
+                  End-of-Day Cash Reconciliation ({todayKey})
+                </h3>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="rounded-lg bg-slate-800/80 p-2">
+                    <span className="text-slate-400 block">Opening Float</span>
+                    <strong className="text-sm text-slate-100">
+                      ${financialSummary.openingFloat.toFixed(2)}
                     </strong>
-                  </span>
-                  <span>
-                    Margin:{" "}
-                    <strong className="text-amber-400">
-                      {marginPct.toFixed(1)}%
+                  </div>
+                  <div className="rounded-lg bg-slate-800/80 p-2">
+                    <span className="text-slate-400 block">+ Cash Sales</span>
+                    <strong className="text-sm text-emerald-400">
+                      ${financialSummary.todayCashSales.toFixed(2)}
                     </strong>
-                  </span>
+                  </div>
+                  <div className="rounded-lg bg-slate-800/80 p-2">
+                    <span className="text-slate-400 block">− Stock Paid</span>
+                    <strong className="text-sm text-amber-400">
+                      ${financialSummary.todaySupplierPayouts.toFixed(2)}
+                    </strong>
+                  </div>
+                  <div className="rounded-lg bg-sky-950/60 border border-sky-800 p-2">
+                    <span className="text-sky-300 block">Expected Cash</span>
+                    <strong className="text-sm text-sky-200">
+                      ${financialSummary.expectedCash.toFixed(2)}
+                    </strong>
+                  </div>
                 </div>
 
-                <button
-                  type="submit"
-                  className="sm:col-span-2 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-bold text-xs text-white"
-                >
-                  Save Intake (Spend: ${(parsedBuy * parsedQty).toFixed(2)})
-                </button>
-              </form>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={openingFloatInput}
+                    onChange={(e) => setOpeningFloatInput(e.target.value)}
+                    placeholder="Opening float $"
+                    className="w-32 rounded-lg bg-slate-800 border border-slate-600 px-2.5 py-1.5 text-xs"
+                  />
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={actualCashInput}
+                    onChange={(e) => setActualCashInput(e.target.value)}
+                    placeholder="Actual cash counted $"
+                    className="flex-1 min-w-[140px] rounded-lg bg-slate-800 border border-slate-600 px-2.5 py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSaveCashLog({
+                        openingFloat: openingFloatInput,
+                        actualCash: actualCashInput,
+                      })
+                    }
+                    className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs"
+                  >
+                    Save Count
+                  </button>
+                </div>
 
-              {intakeStatus && (
-                <p className="text-xs text-emerald-300">{intakeStatus}</p>
-              )}
-
-              <div className="overflow-x-auto border-t border-slate-700 pt-2">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="text-slate-400 border-b border-slate-700">
-                      <th className="py-1">Item</th>
-                      <th className="py-1">Stock</th>
-                      <th className="py-1">Buy</th>
-                      <th className="py-1">Sell</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {shopProducts.map((p) => (
-                      <tr key={p.id} className="border-b border-slate-800">
-                        <td className="py-1.5 font-medium">{p.name}</td>
-                        <td className="py-1.5">{p.stock ?? 0}</td>
-                        <td className="py-1.5">
-                          ${Number(p.buyPrice ?? 0).toFixed(2)}
-                        </td>
-                        <td className="py-1.5 text-emerald-400">
-                          ${Number(p.sellPrice ?? p.price ?? 0).toFixed(2)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                {financialSummary.cashDifference !== null && (
+                  <p
+                    className={`text-xs font-bold ${
+                      financialSummary.cashDifference === 0
+                        ? "text-emerald-400"
+                        : financialSummary.cashDifference > 0
+                          ? "text-sky-300"
+                          : "text-rose-400"
+                    }`}
+                  >
+                    {financialSummary.cashDifference === 0
+                      ? "✓ Drawer balanced exactly ($0.00 difference)."
+                      : financialSummary.cashDifference > 0
+                        ? `Over by +$${financialSummary.cashDifference.toFixed(2)}`
+                        : `Short by -$${Math.abs(financialSummary.cashDifference).toFixed(2)}`}
+                  </p>
+                )}
+                {cashLogStatus && (
+                  <p className="text-[11px] text-emerald-300">
+                    {cashLogStatus}
+                  </p>
+                )}
               </div>
+
+              <div className="flex gap-2">
+                {["DAILY", "WEEKLY", "MONTHLY"].map((period) => (
+                  <button
+                    key={period}
+                    type="button"
+                    onClick={() => setBalancePeriod(period)}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold ${
+                      balancePeriod === period
+                        ? "bg-emerald-600 text-white"
+                        : "bg-slate-700 text-slate-300"
+                    }`}
+                  >
+                    {period}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="rounded-xl bg-slate-900 p-3 border border-slate-700">
+                  <span className="text-slate-400">Sales Revenue</span>
+                  <p className="text-lg font-black text-emerald-400">
+                    ${financialSummary.revenue.toFixed(2)}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-slate-900 p-3 border border-slate-700">
+                  <span className="text-slate-400">Stock Spend (Intake)</span>
+                  <p className="text-lg font-black text-amber-400">
+                    ${financialSummary.stockSpend.toFixed(2)}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-slate-900 p-3 border border-slate-700">
+                  <span className="text-slate-400">Gross Product Profit</span>
+                  <p className="text-lg font-black text-slate-100">
+                    ${financialSummary.grossProfit.toFixed(2)}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-slate-900 p-3 border border-slate-700">
+                  <span className="text-slate-400">
+                    {balancePeriod === "MONTHLY"
+                      ? `Net Balance (after $${financialSummary.monthlyOverhead.toFixed(2)} overhead)`
+                      : "Period Profit"}
+                  </span>
+                  <p className="text-lg font-black text-emerald-300">
+                    ${financialSummary.netBalance.toFixed(2)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-900 p-3 border border-slate-700 text-xs">
+                <h3 className="font-bold text-slate-300 mb-1.5">
+                  Top Items Sold
+                </h3>
+                {financialSummary.topItems.length === 0 ? (
+                  <p className="text-slate-500">No sales in this window.</p>
+                ) : (
+                  <ul className="space-y-1">
+                    {financialSummary.topItems.map(([name, qty]) => (
+                      <li key={name} className="flex justify-between">
+                        <span>{name}</span>
+                        <span className="font-bold text-emerald-400">
+                          {qty} units
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </section>
+          )}
+
+          {ownerTab === "INTAKE" && (
+            <section className="rounded-xl bg-slate-800 border border-slate-700 p-3">
+              {renderIntakeForm(true)}
             </section>
           )}
 
@@ -1412,78 +1779,6 @@ function PosApp() {
                       </div>
                     </div>
                   ))
-                )}
-              </div>
-            </section>
-          )}
-
-          {ownerTab === "BALANCE" && (
-            <section className="rounded-xl bg-slate-800 border border-slate-700 p-3 flex flex-col gap-3">
-              <div className="flex gap-2">
-                {["DAILY", "WEEKLY", "MONTHLY"].map((period) => (
-                  <button
-                    key={period}
-                    type="button"
-                    onClick={() => setBalancePeriod(period)}
-                    className={`px-3 py-1 rounded-lg text-xs font-bold ${
-                      balancePeriod === period
-                        ? "bg-emerald-600 text-white"
-                        : "bg-slate-700 text-slate-300"
-                    }`}
-                  >
-                    {period}
-                  </button>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <div className="rounded-xl bg-slate-900 p-3 border border-slate-700">
-                  <span className="text-slate-400">Sales Revenue</span>
-                  <p className="text-lg font-black text-emerald-400">
-                    ${financialSummary.revenue.toFixed(2)}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-slate-900 p-3 border border-slate-700">
-                  <span className="text-slate-400">Stock Spend (Intake)</span>
-                  <p className="text-lg font-black text-amber-400">
-                    ${financialSummary.stockSpend.toFixed(2)}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-slate-900 p-3 border border-slate-700">
-                  <span className="text-slate-400">Gross Product Profit</span>
-                  <p className="text-lg font-black text-slate-100">
-                    ${financialSummary.grossProfit.toFixed(2)}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-slate-900 p-3 border border-slate-700">
-                  <span className="text-slate-400">
-                    {balancePeriod === "MONTHLY"
-                      ? `Net Balance (after $${financialSummary.monthlyOverhead.toFixed(2)} overhead)`
-                      : "Period Profit"}
-                  </span>
-                  <p className="text-lg font-black text-emerald-300">
-                    ${financialSummary.netBalance.toFixed(2)}
-                  </p>
-                </div>
-              </div>
-
-              <div className="rounded-xl bg-slate-900 p-3 border border-slate-700 text-xs">
-                <h3 className="font-bold text-slate-300 mb-1.5">
-                  Top Items Sold
-                </h3>
-                {financialSummary.topItems.length === 0 ? (
-                  <p className="text-slate-500">No sales in this window.</p>
-                ) : (
-                  <ul className="space-y-1">
-                    {financialSummary.topItems.map(([name, qty]) => (
-                      <li key={name} className="flex justify-between">
-                        <span>{name}</span>
-                        <span className="font-bold text-emerald-400">
-                          {qty} units
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
                 )}
               </div>
             </section>
@@ -1576,321 +1871,4 @@ export default function App() {
     window.location.pathname.startsWith("/admin");
 
   return isAdminRoute ? <Admin /> : <PosApp />;
-}
-```[cite: 7]
-
-### 2. `src/sync.js`
-
-```javascript
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  runTransaction,
-  setDoc,
-  updateDoc,
-  writeBatch,
-} from "firebase/firestore";
-import { db } from "./db";
-import { remoteDb } from "./firebase";
-
-// Formats a Date/ISO string as "YYYY-MM-DD HH:MM" for status badges
-export function formatSyncTimestamp(date = new Date()) {
-  const d = new Date(date);
-  if (Number.isNaN(d.getTime())) return "Never";
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(
-    d.getHours(),
-  )}:${pad(d.getMinutes())}`;
-}
-
-// Turns "Pulperia Conchita" + "489" into "pulperia-conchita-489"
-export function buildShopId(shopName, code) {
-  const slug = shopName
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  const cleanCode = String(code || "")
-    .replace(/\D/g, "")
-    .slice(0, 4);
-  return cleanCode ? `${slug}-${cleanCode}` : slug;
-}
-
-// ADMIN ONLY: Creates a new shop record in Firestore
-export async function createRemoteShop({ shopName, code, ownerPin }) {
-  const shopId = buildShopId(shopName, code);
-  if (!shopName.trim() || !shopId) {
-    throw new Error("Enter a valid shop name.");
-  }
-  if (!String(code || "").trim()) {
-    throw new Error("Enter a 3- or 4-digit shop number.");
-  }
-  if (!String(ownerPin || "").trim()) {
-    throw new Error("Enter an Owner PIN for this shop.");
-  }
-
-  const shopRef = doc(remoteDb, "shops", shopId);
-  const existing = await getDoc(shopRef);
-
-  if (existing.exists()) {
-    throw new Error(`Shop ID "${shopId}" already exists. Try another number.`);
-  }
-
-  const nowIso = new Date().toISOString();
-  const shopData = {
-    shopId,
-    name: shopName.trim(),
-    code: String(code).trim(),
-    ownerPin: String(ownerPin).trim(),
-    isActive: true,
-    createdAt: nowIso,
-    lastUpdated: nowIso,
-  };
-
-  await setDoc(shopRef, shopData);
-  return shopData;
-}
-
-// ADMIN ONLY: Lists all shops for the /admin dashboard
-export async function listAllShops() {
-  const snap = await getDocs(collection(remoteDb, "shops"));
-  const shops = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-  return shops.sort((a, b) =>
-    String(b.lastUpdated || "").localeCompare(String(a.lastUpdated || "")),
-  );
-}
-
-// ADMIN ONLY: Resets a shop's Owner PIN
-export async function updateShopPin(shopId, newPin) {
-  const cleanPin = String(newPin || "").trim();
-  if (!cleanPin) throw new Error("Enter a valid PIN.");
-  const shopRef = doc(remoteDb, "shops", shopId);
-  await updateDoc(shopRef, { ownerPin: cleanPin });
-}
-
-// ADMIN ONLY: Activates or suspends a shop
-export async function setShopActiveStatus(shopId, isActive) {
-  const shopRef = doc(remoteDb, "shops", shopId);
-  await updateDoc(shopRef, { isActive: Boolean(isActive) });
-}
-
-// Verifies a shop exists, is active, and matches the Owner PIN
-export async function joinRemoteShop({ shopId, ownerPin }) {
-  const normalizedId = String(shopId || "")
-    .trim()
-    .toLowerCase();
-  if (!normalizedId) {
-    throw new Error("Enter a Shop ID (e.g., pulperia-conchita-489).");
-  }
-
-  const shopRef = doc(remoteDb, "shops", normalizedId);
-  const snap = await getDoc(shopRef);
-
-  if (!snap.exists()) {
-    throw new Error(`No shop found with ID "${normalizedId}".`);
-  }
-
-  const remoteShop = snap.data();
-  if (remoteShop.isActive === false) {
-    throw new Error(
-      "This shop account is suspended. Contact Escatega support.",
-    );
-  }
-
-  if (
-    String(remoteShop.ownerPin ?? "").trim() !== String(ownerPin ?? "").trim()
-  ) {
-    throw new Error("Incorrect Owner PIN for this shop.");
-  }
-
-  return {
-    ...remoteShop,
-    shopId: remoteShop.shopId || snap.id,
-    name: remoteShop.name || snap.id,
-  };
-}
-
-// Helper: pushes local Dexie records into shops/{shopId}/{subcollection}
-async function pushCollection(shopId, subcollectionName, rows, getDocId) {
-  if (!rows.length) return 0;
-
-  const batch = writeBatch(remoteDb);
-  let count = 0;
-
-  for (const row of rows) {
-    const docId = getDocId(row);
-    if (!docId) continue;
-
-    const { id: _localId, ...cloudData } = row;
-    const ref = doc(
-      remoteDb,
-      "shops",
-      shopId,
-      subcollectionName,
-      String(docId),
-    );
-    batch.set(ref, { ...cloudData, shopId }, { merge: true });
-    count += 1;
-  }
-
-  if (count > 0) {
-    await batch.commit();
-  }
-  return count;
-}
-
-// Helper: pulls all docs from shops/{shopId}/{subcollection} and upserts locally
-async function pullCollection(
-  shopId,
-  subcollectionName,
-  table,
-  idField,
-  { pruneMissing = false } = {},
-) {
-  const colRef = collection(remoteDb, "shops", shopId, subcollectionName);
-  const snapshot = await getDocs(colRef);
-  const remoteKeys = new Set();
-  let pulled = 0;
-
-  for (const snapDoc of snapshot.docs) {
-    const raw = snapDoc.data();
-    const keyVal = raw[idField] || snapDoc.id;
-    if (!keyVal) continue;
-    remoteKeys.add(String(keyVal));
-
-    const data = {
-      ...raw,
-      shopId: raw.shopId || shopId,
-      [idField]: keyVal,
-      ...(subcollectionName === "sales" ? { stockSyncedToCloud: true } : {}),
-    };
-
-    const existing = await table.where(idField).equals(keyVal).first();
-    if (existing) {
-      await table.update(existing.id, data);
-    } else {
-      await table.add(data);
-    }
-    pulled += 1;
-  }
-
-  if (pruneMissing) {
-    const localRows = await table.where("shopId").equals(shopId).toArray();
-    for (const row of localRows) {
-      const localKey = row[idField];
-      if (localKey && !remoteKeys.has(String(localKey))) {
-        await table.delete(row.id);
-      }
-    }
-  }
-
-  return pulled;
-}
-
-/**
- * Manual two-way sync respecting the Strict Ownership Model.
- * Blocks sync if the shop has been suspended (isActive === false) by Admin.
- */
-export async function syncShopData({ shopId, mode }) {
-  if (!shopId) {
-    throw new Error("Missing shopId for sync.");
-  }
-
-  const shopRef = doc(remoteDb, "shops", shopId);
-  const shopSnap = await getDoc(shopRef);
-
-  if (shopSnap.exists() && shopSnap.data().isActive === false) {
-    throw new Error("Account paused — contact Escatega support.");
-  }
-
-  const nowIso = new Date().toISOString();
-  let pushed = 0;
-  let pulled = 0;
-
-  if (mode === "CLERK") {
-    const localSales = await db.sales.where("shopId").equals(shopId).toArray();
-    pushed += await pushCollection(
-      shopId,
-      "sales",
-      localSales,
-      (s) => s.transactionId,
-    );
-
-    // Decrement cloud product stock for sales pushed by Clerk (idempotent guard via stockSyncedToCloud)
-    for (const sale of localSales) {
-      if (sale.stockSyncedToCloud) continue;
-      const items = Array.isArray(sale.items) ? sale.items : [];
-
-      await runTransaction(remoteDb, async (tx) => {
-        for (const item of items) {
-          if (!item.productId || !item.quantity) continue;
-          const prodRef = doc(
-            remoteDb,
-            "shops",
-            shopId,
-            "products",
-            String(item.productId),
-          );
-          const snap = await tx.get(prodRef);
-          if (!snap.exists()) continue;
-          const currentStock = Number(snap.data().stock ?? 0);
-          tx.update(prodRef, {
-            stock: Math.max(0, currentStock - Number(item.quantity)),
-          });
-        }
-      });
-
-      if (sale.id !== undefined) {
-        await db.sales.update(sale.id, { stockSyncedToCloud: true });
-      }
-    }
-
-    pulled += await pullCollection(
-      shopId,
-      "products",
-      db.products,
-      "productId",
-      { pruneMissing: true },
-    );
-    pulled += await pullCollection(shopId, "sales", db.sales, "transactionId");
-  } else {
-    const [localProducts, localPurchases, localExpenses] = await Promise.all([
-      db.products.where("shopId").equals(shopId).toArray(),
-      db.purchases.where("shopId").equals(shopId).toArray(),
-      db.expenses.where("shopId").equals(shopId).toArray(),
-    ]);
-
-    pushed += await pushCollection(
-      shopId,
-      "products",
-      localProducts,
-      (p) => p.productId,
-    );
-    pushed += await pushCollection(
-      shopId,
-      "purchases",
-      localPurchases,
-      (p) => p.purchaseId,
-    );
-    pushed += await pushCollection(
-      shopId,
-      "expenses",
-      localExpenses,
-      (e) => e.expenseId,
-    );
-
-    pulled += await pullCollection(shopId, "sales", db.sales, "transactionId");
-  }
-
-  await setDoc(shopRef, { shopId, lastUpdated: nowIso }, { merge: true });
-  localStorage.setItem(`mydita_last_sync_${shopId}`, nowIso);
-
-  return {
-    pushed,
-    pulled,
-    lastUpdated: nowIso,
-    formattedTime: formatSyncTimestamp(nowIso),
-  };
 }

@@ -3,7 +3,6 @@ import {
   doc,
   getDoc,
   getDocs,
-  runTransaction,
   setDoc,
   updateDoc,
   writeBatch,
@@ -165,6 +164,7 @@ async function pullCollection(
   idField,
   { pruneMissing = false } = {},
 ) {
+  if (!table) return 0;
   const colRef = collection(remoteDb, "shops", shopId, subcollectionName);
   const snapshot = await getDocs(colRef);
   const remoteKeys = new Set();
@@ -180,7 +180,6 @@ async function pullCollection(
       ...raw,
       shopId: raw.shopId || shopId,
       [idField]: keyVal,
-      ...(subcollectionName === "sales" ? { stockSyncedToCloud: true } : {}),
     };
 
     const existing = await table.where(idField).equals(keyVal).first();
@@ -206,8 +205,11 @@ async function pullCollection(
 }
 
 /**
- * Manual two-way sync respecting the Strict Ownership Model.
- * Blocks sync if the shop has been suspended (isActive === false) by Admin.
+ * Register-as-Source-of-Truth sync:
+ * - CLERK (Register): Pushes daily operational data (products, sales, purchases, cashLogs)
+ *   and pulls overhead expenses.
+ * - OWNER (Auditor): Pushes expenses, and pulls products (exact mirror), sales,
+ *   purchases, and cashLogs for reporting & end-of-day reconciliation.
  */
 export async function syncShopData({ shopId, mode }) {
   if (!shopId) {
@@ -226,57 +228,13 @@ export async function syncShopData({ shopId, mode }) {
   let pulled = 0;
 
   if (mode === "CLERK") {
-    const localSales = await db.sales.where("shopId").equals(shopId).toArray();
-    pushed += await pushCollection(
-      shopId,
-      "sales",
-      localSales,
-      (s) => s.transactionId,
-    );
-
-    // Decrement cloud product stock for sales pushed by Clerk (idempotent guard via stockSyncedToCloud)
-    for (const sale of localSales) {
-      if (sale.stockSyncedToCloud) continue;
-      const items = Array.isArray(sale.items) ? sale.items : [];
-
-      await runTransaction(remoteDb, async (tx) => {
-        for (const item of items) {
-          if (!item.productId || !item.quantity) continue;
-          const prodRef = doc(
-            remoteDb,
-            "shops",
-            shopId,
-            "products",
-            String(item.productId),
-          );
-          const snap = await tx.get(prodRef);
-          if (!snap.exists()) continue;
-          const currentStock = Number(snap.data().stock ?? 0);
-          tx.update(prodRef, {
-            stock: Math.max(0, currentStock - Number(item.quantity)),
-          });
-        }
-      });
-
-      if (sale.id !== undefined) {
-        await db.sales.update(sale.id, { stockSyncedToCloud: true });
-      }
-    }
-
-    pulled += await pullCollection(
-      shopId,
-      "products",
-      db.products,
-      "productId",
-      { pruneMissing: true },
-    );
-    pulled += await pullCollection(shopId, "sales", db.sales, "transactionId");
-  } else {
-    const [localProducts, localPurchases, localExpenses] = await Promise.all([
-      db.products.where("shopId").equals(shopId).toArray(),
-      db.purchases.where("shopId").equals(shopId).toArray(),
-      db.expenses.where("shopId").equals(shopId).toArray(),
-    ]);
+    const [localProducts, localSales, localPurchases, localCashLogs] =
+      await Promise.all([
+        db.products.where("shopId").equals(shopId).toArray(),
+        db.sales.where("shopId").equals(shopId).toArray(),
+        db.purchases.where("shopId").equals(shopId).toArray(),
+        db.cashLogs.where("shopId").equals(shopId).toArray(),
+      ]);
 
     pushed += await pushCollection(
       shopId,
@@ -286,10 +244,35 @@ export async function syncShopData({ shopId, mode }) {
     );
     pushed += await pushCollection(
       shopId,
+      "sales",
+      localSales,
+      (s) => s.transactionId,
+    );
+    pushed += await pushCollection(
+      shopId,
       "purchases",
       localPurchases,
       (p) => p.purchaseId,
     );
+    pushed += await pushCollection(
+      shopId,
+      "cashLogs",
+      localCashLogs,
+      (c) => c.cashLogId,
+    );
+
+    pulled += await pullCollection(
+      shopId,
+      "expenses",
+      db.expenses,
+      "expenseId",
+    );
+  } else {
+    const localExpenses = await db.expenses
+      .where("shopId")
+      .equals(shopId)
+      .toArray();
+
     pushed += await pushCollection(
       shopId,
       "expenses",
@@ -297,7 +280,26 @@ export async function syncShopData({ shopId, mode }) {
       (e) => e.expenseId,
     );
 
+    pulled += await pullCollection(
+      shopId,
+      "products",
+      db.products,
+      "productId",
+      { pruneMissing: true },
+    );
     pulled += await pullCollection(shopId, "sales", db.sales, "transactionId");
+    pulled += await pullCollection(
+      shopId,
+      "purchases",
+      db.purchases,
+      "purchaseId",
+    );
+    pulled += await pullCollection(
+      shopId,
+      "cashLogs",
+      db.cashLogs,
+      "cashLogId",
+    );
   }
 
   await setDoc(shopRef, { shopId, lastUpdated: nowIso }, { merge: true });
