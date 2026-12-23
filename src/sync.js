@@ -208,6 +208,35 @@ export async function syncShopData({ shopId, mode }) {
       (s) => s.transactionId,
     );
 
+    // Decrement cloud product stock for sales pushed by Clerk (idempotent guard via stockSyncedToCloud)
+    for (const sale of localSales) {
+      if (sale.stockSyncedToCloud) continue;
+      const items = Array.isArray(sale.items) ? sale.items : [];
+
+      await runTransaction(remoteDb, async (tx) => {
+        for (const item of items) {
+          if (!item.productId || !item.quantity) continue;
+          const prodRef = doc(
+            remoteDb,
+            "shops",
+            shopId,
+            "products",
+            String(item.productId),
+          );
+          const snap = await tx.get(prodRef);
+          if (!snap.exists()) continue;
+          const currentStock = Number(snap.data().stock ?? 0);
+          tx.update(prodRef, {
+            stock: Math.max(0, currentStock - Number(item.quantity)),
+          });
+        }
+      });
+
+      if (sale.id !== undefined) {
+        await db.sales.update(sale.id, { stockSyncedToCloud: true });
+      }
+    }
+
     pulled += await pullCollection(
       shopId,
       "products",
