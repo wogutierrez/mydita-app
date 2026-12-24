@@ -312,3 +312,48 @@ export async function syncShopData({ shopId, mode }) {
     formattedTime: formatSyncTimestamp(nowIso),
   };
 }
+
+// Quick diagnostic helper to verify local Dexie vs Firestore counts for a shop
+export async function auditShopSync(shopId) {
+  if (!shopId) throw new Error("Missing shopId for audit.");
+
+  const [
+    localProducts,
+    localSales,
+    localPurchases,
+    localExpenses,
+    localCashLogs,
+  ] = await Promise.all([
+    db.products.where("shopId").equals(shopId).toArray(),
+    db.sales.where("shopId").equals(shopId).toArray(),
+    db.purchases ? db.purchases.where("shopId").equals(shopId).toArray() : [],
+    db.expenses ? db.expenses.where("shopId").equals(shopId).toArray() : [],
+    db.cashLogs ? db.cashLogs.where("shopId").equals(shopId).toArray() : [],
+  ]);
+
+  const subcollections = [
+    "products",
+    "sales",
+    "purchases",
+    "expenses",
+    "cashLogs",
+  ];
+  const remoteCounts = {};
+
+  for (const name of subcollections) {
+    const snap = await getDocs(collection(remoteDb, "shops", shopId, name));
+    remoteCounts[name] = snap.size;
+  }
+
+  return {
+    shopId,
+    local: {
+      products: localProducts.length,
+      sales: localSales.length,
+      purchases: localPurchases.length,
+      expenses: localExpenses.length,
+      cashLogs: localCashLogs.length,
+    },
+    remote: remoteCounts,
+  };
+}
