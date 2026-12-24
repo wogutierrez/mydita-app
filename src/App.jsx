@@ -422,11 +422,11 @@ function PosApp() {
 
     let savedRecord = normalizedShop;
     if (existing) {
-      await db.shops.update(existing.id, normalizedShop);
+      await db.shops.put({ ...existing, ...normalizedShop });
       savedRecord = { ...existing, ...normalizedShop };
     } else {
-      const newId = await db.shops.add(normalizedShop);
-      savedRecord = { ...normalizedShop, id: newId };
+      await db.shops.put(normalizedShop);
+      savedRecord = normalizedShop;
     }
 
     localStorage.setItem("mydita_active_shop_id", savedRecord.shopId);
