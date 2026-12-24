@@ -2,6 +2,13 @@ import { useState, useEffect, useMemo } from "react";
 import "./App.css";
 import { db } from "./db";
 import { seedDatabase } from "./seed";
+import { DEFAULT_OWNER_PIN, CATEGORIES, PAGE_SIZE } from "./config/constants";
+import { getCurrentMonthKey, getTodayDateKey } from "./utils/dates";
+import Header from "./components/Header";
+import OwnerPinGate from "./components/owner/OwnerPinGate";
+import MenuDrawer from "./components/MenuDrawer";
+import IntakeForm from "./components/shared/IntakeForm";
+//wiring it
 import Admin from "./Admin";
 import { getDeviceLabel, setDeviceLabel, withDeviceStamp } from "./deviceMeta";
 import {
@@ -10,39 +17,6 @@ import {
   joinRemoteShop,
   logAuditEvent,
 } from "./sync";
-
-const DEFAULT_OWNER_PIN = "1234";
-
-const CATEGORIES = [
-  { id: "cat1", name: "Drinks", color: "bg-blue-600" },
-  { id: "cat2", name: "Snacks & Sweets", color: "bg-amber-600" },
-  { id: "cat3", name: "Bakery", color: "bg-orange-600" },
-  { id: "cat4", name: "Grains & Staples", color: "bg-emerald-600" },
-  {
-    id: "cat5",
-    name: "Cooking & Dairy",
-    color: "bg-yellow-600 text-slate-900",
-  },
-  { id: "cat6", name: "Canned Goods", color: "bg-teal-600" },
-  { id: "cat7", name: "Prepared Food", color: "bg-rose-600" },
-  { id: "cat8", name: "Meat & Fish", color: "bg-red-600" },
-  { id: "cat9", name: "Home & Cleaning", color: "bg-purple-600" },
-  { id: "cat10", name: "Personal Care", color: "bg-pink-600" },
-];
-
-function getCurrentMonthKey(isoOrDate = new Date()) {
-  const d = new Date(isoOrDate);
-  if (Number.isNaN(d.getTime())) return "1970-01";
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  return `${d.getFullYear()}-${month}`;
-}
-
-function getTodayDateKey(isoOrDate = new Date()) {
-  const d = new Date(isoOrDate);
-  if (Number.isNaN(d.getTime())) return "1970-01-01";
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
 
 function PosApp() {
   useEffect(() => {
@@ -921,318 +895,64 @@ function PosApp() {
       : "Local Mode");
 
   const renderIntakeForm = (showTable = true) => (
-    <div className="flex flex-col gap-3">
-      <div className="flex gap-2">
-        <button
-          type="button"
-          onClick={() => setIntakeMode("NEW")}
-          className={`px-3 py-1 rounded-lg text-xs font-bold ${
-            intakeMode === "NEW"
-              ? "bg-emerald-600 text-white"
-              : "bg-slate-700 text-slate-300"
-          }`}
-        >
-          + New Product
-        </button>
-        <button
-          type="button"
-          onClick={() => setIntakeMode("RESTOCK")}
-          className={`px-3 py-1 rounded-lg text-xs font-bold ${
-            intakeMode === "RESTOCK"
-              ? "bg-emerald-600 text-white"
-              : "bg-slate-700 text-slate-300"
-          }`}
-        >
-          Restock Existing
-        </button>
-      </div>
-
-      <form
-        onSubmit={handleSaveIntake}
-        className="grid grid-cols-1 sm:grid-cols-2 gap-2"
-      >
-        {intakeMode === "RESTOCK" ? (
-          <select
-            value={selectedProductId}
-            onChange={(e) => handleSelectRestockProduct(e.target.value)}
-            className="sm:col-span-2 rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
-          >
-            <option value="">Select product to restock...</option>
-            {shopProducts.map((p) => (
-              <option key={p.productId || p.id} value={p.productId || p.id}>
-                {p.name} (Stock: {p.stock ?? 0})
-              </option>
-            ))}
-          </select>
-        ) : (
-          <>
-            <input
-              type="text"
-              value={intakeName}
-              onChange={(e) => setIntakeName(e.target.value)}
-              placeholder="Product name (e.g., Mazoe 2L)"
-              className="rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
-            />
-            <select
-              value={intakeCategory}
-              onChange={(e) => setIntakeCategory(e.target.value)}
-              className="rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
-            >
-              {CATEGORIES.map((c) => (
-                <option key={c.id} value={c.name}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </>
-        )}
-
-        <input
-          type="number"
-          step="0.01"
-          value={intakeBuyPrice}
-          onChange={(e) => setIntakeBuyPrice(e.target.value)}
-          placeholder="Buy price (supplier cost)"
-          className="rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
-        />
-        <input
-          type="number"
-          step="0.01"
-          value={intakeSellPrice}
-          onChange={(e) => setIntakeSellPrice(e.target.value)}
-          placeholder="Sell price (retail)"
-          className="rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
-        />
-        <input
-          type="number"
-          value={intakeQty}
-          onChange={(e) => setIntakeQty(e.target.value)}
-          placeholder="Quantity received"
-          className="rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
-        />
-
-        <div className="rounded-lg bg-slate-900/80 border border-slate-700 px-3 py-2 text-xs flex items-center justify-between">
-          <span>
-            Profit:{" "}
-            <strong className="text-emerald-400">
-              ${unitProfit.toFixed(2)}
-            </strong>
-          </span>
-          <span>
-            Margin:{" "}
-            <strong className="text-amber-400">{marginPct.toFixed(1)}%</strong>
-          </span>
-        </div>
-
-        <button
-          type="submit"
-          className="sm:col-span-2 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-bold text-xs text-white"
-        >
-          Save Stock &amp; Cash Payout (${(parsedBuy * parsedQty).toFixed(2)})
-        </button>
-      </form>
-
-      {intakeStatus && (
-        <p className="text-xs text-emerald-300">{intakeStatus}</p>
-      )}
-
-      {showTable && (
-        <div className="overflow-x-auto border-t border-slate-700 pt-2">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="text-slate-400 border-b border-slate-700">
-                <th className="py-1">Item</th>
-                <th className="py-1">Stock</th>
-                <th className="py-1">Buy</th>
-                <th className="py-1">Sell</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shopProducts.map((p) => (
-                <tr
-                  key={p.productId || p.id}
-                  className="border-b border-slate-800"
-                >
-                  <td className="py-1.5 font-medium">{p.name}</td>
-                  <td className="py-1.5">{p.stock ?? 0}</td>
-                  <td className="py-1.5">
-                    ${Number(p.buyPrice ?? 0).toFixed(2)}
-                  </td>
-                  <td className="py-1.5 text-emerald-400">
-                    ${Number(p.sellPrice ?? p.price ?? 0).toFixed(2)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </div>
+    <IntakeForm
+      categories={CATEGORIES}
+      shopProducts={shopProducts}
+      intakeMode={intakeMode}
+      selectedProductId={selectedProductId}
+      intakeName={intakeName}
+      intakeCategory={intakeCategory}
+      intakeBuyPrice={intakeBuyPrice}
+      intakeSellPrice={intakeSellPrice}
+      intakeQty={intakeQty}
+      intakeStatus={intakeStatus}
+      unitProfit={unitProfit}
+      marginPct={marginPct}
+      parsedBuy={parsedBuy}
+      parsedQty={parsedQty}
+      showTable={showTable}
+      onIntakeModeChange={setIntakeMode}
+      onSelectRestockProduct={handleSelectRestockProduct}
+      onIntakeNameChange={setIntakeName}
+      onIntakeCategoryChange={setIntakeCategory}
+      onIntakeBuyPriceChange={setIntakeBuyPrice}
+      onIntakeSellPriceChange={setIntakeSellPrice}
+      onIntakeQtyChange={setIntakeQty}
+      onSaveIntake={handleSaveIntake}
+    />
   );
 
   return (
     <div className="relative h-dvh w-screen overflow-hidden bg-slate-900 text-slate-100 flex flex-col">
-      <header className="h-12 bg-slate-800 border-b border-slate-700 flex items-center justify-between px-2.5 sm:px-3 shrink-0 gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <h1 className="font-bold text-xs sm:text-base tracking-wide shrink-0">
-            Mydita POS
-          </h1>
-          <span className="text-[11px] sm:text-xs text-amber-300/90 font-medium truncate">
-            {activeShop?.name ?? "Loading..."}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={handleModeToggle}
-            className={`text-[10px] font-bold px-2 py-1 rounded transition-colors ${
-              mode === "OWNER"
-                ? "bg-amber-500 text-slate-950 hover:bg-amber-400"
-                : "bg-slate-700 hover:bg-slate-600 text-slate-100"
-            }`}
-          >
-            {mode === "OWNER" ? "Owner" : "Clerk"}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleSyncNow}
-            disabled={isSyncing}
-            className="text-[10px] font-bold px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white transition-colors"
-          >
-            {isSyncing ? "..." : "Sync"}
-          </button>
-
-          <span
-            title={syncBadgeText}
-            className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse hidden sm:inline-block"
-          />
-          <span className="text-[10px] text-slate-400 font-medium hidden lg:inline">
-            {syncBadgeText}
-          </span>
-
-          <button
-            type="button"
-            aria-label="Open menu"
-            onClick={() => setIsMenuOpen((prev) => !prev)}
-            className="h-7 w-7 rounded bg-slate-700 hover:bg-slate-600 text-slate-100 font-black text-sm flex items-center justify-center"
-          >
-            ⋮
-          </button>
-        </div>
-      </header>
+      <Header
+        shopName={activeShop?.name}
+        mode={mode}
+        isSyncing={isSyncing}
+        syncBadgeText={syncBadgeText}
+        onModeToggle={handleModeToggle}
+        onSyncNow={handleSyncNow}
+        onToggleMenu={() => setIsMenuOpen((prev) => !prev)}
+      />
 
       {isMenuOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/60 flex justify-end"
-          onClick={() => setIsMenuOpen(false)}
-        >
-          <aside
-            className="w-72 max-w-[85vw] h-full bg-slate-900 border-l border-slate-700 p-4 flex flex-col gap-4 overflow-y-auto"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div>
-                <h2 className="text-sm font-black text-slate-100">Menu</h2>
-                <p className="text-[11px] text-slate-400 truncate">
-                  {activeShop?.name ?? "Mydita Local Shop"}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsMenuOpen(false)}
-                className="px-2.5 py-1 rounded-lg bg-slate-800 text-xs font-bold text-slate-300"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="rounded-xl bg-slate-800/80 border border-slate-700 p-3 text-xs space-y-1">
-              <div className="text-slate-400">
-                Shop ID:{" "}
-                <span className="font-mono text-amber-400">
-                  {currentShopId}
-                </span>
-              </div>
-              <div className="text-slate-400">
-                Device:{" "}
-                <span className="text-slate-200">{getDeviceLabel()}</span>
-              </div>
-              <div className="text-slate-400">Sync: {syncBadgeText}</div>
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={handleModeToggle}
-                className="w-full py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-left text-xs font-bold text-slate-100"
-              >
-                Switch to {mode === "OWNER" ? "Clerk Mode" : "Owner Mode"}
-              </button>
-              {isOwnerUnlocked && (
-                <button
-                  type="button"
-                  onClick={handleLockOwner}
-                  className="w-full py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-left text-xs font-bold text-amber-300"
-                >
-                  Lock Owner PIN
-                </button>
-              )}
-            </div>
-
-            <div className="border-t border-slate-800 pt-3 flex flex-col gap-2.5">
-              <h3 className="text-[11px] font-bold uppercase tracking-wider text-rose-400">
-                Protected Actions
-              </h3>
-
-              {!isOwnerUnlocked ? (
-                <form
-                  onSubmit={handleUnlockFromMenu}
-                  className="rounded-xl bg-slate-800/80 border border-slate-700 p-3 flex flex-col gap-2"
-                >
-                  <p className="text-[11px] text-slate-400">
-                    Enter Owner PIN to unlock destructive actions.
-                  </p>
-                  <input
-                    type="password"
-                    inputMode="numeric"
-                    value={menuPinInput}
-                    onChange={(e) => setMenuPinInput(e.target.value)}
-                    placeholder="Owner PIN"
-                    className="rounded-lg bg-slate-900 border border-slate-600 px-2.5 py-1.5 text-xs"
-                  />
-                  {menuPinError && (
-                    <p className="text-[11px] text-rose-400">{menuPinError}</p>
-                  )}
-                  <button
-                    type="submit"
-                    className="py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold text-xs"
-                  >
-                    Unlock Actions
-                  </button>
-                </form>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleClearSales}
-                    className="w-full py-2.5 px-3 rounded-xl bg-rose-950/70 hover:bg-rose-900 border border-rose-800 text-left text-xs font-bold text-rose-200"
-                  >
-                    Clear Sales (Sync Delete)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleResetAllData}
-                    className="w-full py-2.5 px-3 rounded-xl bg-amber-950/70 hover:bg-amber-900 border border-amber-800 text-left text-xs font-bold text-amber-200"
-                  >
-                    Reset All Local Data
-                  </button>
-                </>
-              )}
-            </div>
-          </aside>
-        </div>
+        <MenuDrawer
+          isOpen={isMenuOpen}
+          shopName={activeShop?.name}
+          currentShopId={currentShopId}
+          deviceLabel={getDeviceLabel()}
+          syncBadgeText={syncBadgeText}
+          mode={mode}
+          isOwnerUnlocked={isOwnerUnlocked}
+          menuPinInput={menuPinInput}
+          menuPinError={menuPinError}
+          onClose={() => setIsMenuOpen(false)}
+          onModeToggle={handleModeToggle}
+          onLockOwner={handleLockOwner}
+          onMenuPinChange={setMenuPinInput}
+          onUnlockFromMenu={handleUnlockFromMenu}
+          onClearSales={handleClearSales}
+          onResetAllData={handleResetAllData}
+        />
       )}
 
       {mode === "CLERK" ? (
@@ -1663,44 +1383,14 @@ function PosApp() {
           )}
         </>
       ) : !isOwnerUnlocked ? (
-        <main className="flex-1 min-h-0 flex items-center justify-center p-4 bg-slate-900">
-          <form
-            onSubmit={handleUnlockOwner}
-            className="w-full max-w-xs rounded-2xl bg-slate-800 border border-slate-700 p-5 flex flex-col gap-3"
-          >
-            <h2 className="text-base font-bold text-amber-400">
-              Owner Mode PIN
-            </h2>
-            <p className="text-xs text-slate-400">
-              Enter your shop PIN (default: {DEFAULT_OWNER_PIN}) to view cash
-              reconciliation, profit reports, expenses, and Shop ID.
-            </p>
-            <input
-              type="password"
-              inputMode="numeric"
-              value={pinInput}
-              onChange={(e) => setPinInput(e.target.value)}
-              placeholder="Enter PIN"
-              className="rounded-xl bg-slate-900 border border-slate-600 px-3 py-2 text-sm text-slate-100"
-            />
-            {pinError && <p className="text-xs text-rose-400">{pinError}</p>}
-            <div className="flex gap-2">
-              <button
-                type="submit"
-                className="flex-1 py-2 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs"
-              >
-                Unlock
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode("CLERK")}
-                className="px-3 py-2 rounded-xl bg-slate-700 text-slate-200 text-xs font-semibold"
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        </main>
+        <OwnerPinGate
+          defaultPin={DEFAULT_OWNER_PIN}
+          pinInput={pinInput}
+          pinError={pinError}
+          onPinChange={setPinInput}
+          onUnlock={handleUnlockOwner}
+          onCancel={() => setMode("CLERK")}
+        />
       ) : (
         <main className="flex-1 min-h-0 flex flex-col p-3 gap-3 overflow-y-auto bg-slate-900">
           <div className="rounded-xl bg-slate-800 border border-slate-700 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shrink-0">
