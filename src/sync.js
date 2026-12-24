@@ -7,7 +7,7 @@ import {
   writeBatch,
 } from "firebase/firestore";
 import { db } from "./db";
-import { remoteDb } from "./firebase"; // adjust if your firebase export is named differently
+import { remoteDb } from "./firebase";
 import { getDeviceId, getDeviceLabel } from "./deviceMeta";
 
 const SYNC_TARGETS = [
@@ -58,7 +58,8 @@ async function syncCollectionTwoWay(shopId, target, mode) {
   let pulled = 0;
   let skipped = 0;
 
-  // 1. Push newer or remote-missing local records
+  // 1. Collect rows to push
+  const toPush = [];
   for (const [id, localRow] of localById.entries()) {
     const remoteRow = remoteById.get(id);
     const localTime = toComparableTime(localRow.updatedAt);
@@ -73,6 +74,17 @@ async function syncCollectionTwoWay(shopId, target, mode) {
         localRow.updatedByDeviceId === getDeviceId());
 
     if (shouldPush) {
+      toPush.push({ id, localRow });
+    } else {
+      skipped += 1;
+    }
+  }
+
+  // Push in batches of 400
+  for (let i = 0; i < toPush.length; i += 400) {
+    const batch = writeBatch(remoteDb);
+    const chunk = toPush.slice(i, i + 400);
+    for (const { id, localRow } of chunk) {
       const payload = {
         ...localRow,
         shopId,
@@ -82,16 +94,15 @@ async function syncCollectionTwoWay(shopId, target, mode) {
         updatedByMode: localRow.updatedByMode || mode,
         serverSyncedAt: serverTimestamp(),
       };
-      await setDoc(doc(remoteDb, "shops", shopId, name, id), payload, {
+      batch.set(doc(remoteDb, "shops", shopId, name, id), payload, {
         merge: true,
       });
       pushed += 1;
-    } else {
-      skipped += 1;
     }
+    await batch.commit();
   }
 
-  // 2. Pull newer or locally-missing remote records (never prunes missing local docs)
+  // 2. Pull newer or locally-missing remote records (never prunes local)
   const rowsToPutLocally = [];
   for (const [id, remoteRow] of remoteById.entries()) {
     const localRow = localById.get(id);
@@ -99,10 +110,8 @@ async function syncCollectionTwoWay(shopId, target, mode) {
     const localTime = localRow ? toComparableTime(localRow.updatedAt) : -1;
 
     if (!localRow || remoteTime > localTime) {
-      rowsToPutLocally.push({
-        ...remoteRow,
-        shopId,
-      });
+      const { serverSyncedAt, ...clean } = remoteRow;
+      rowsToPutLocally.push({ ...clean, shopId });
       pulled += 1;
     }
   }
@@ -136,15 +145,13 @@ export async function syncShopData(shopId, mode = "CLERK") {
     summary.pulled += result.pulled;
   }
 
-  // Record a lightweight sync-run audit entry for troubleshooting
-  await logAuditEvent(shopId, {
-    action: "SYNC_RUN",
-    mode: normalizedMode,
-    details: {
-      pushed: summary.pushed,
-      pulled: summary.pulled,
-    },
-  });
+  if (summary.pushed > 0 || summary.pulled > 0) {
+    await logAuditEvent(shopId, {
+      action: "SYNC_RUN",
+      mode: normalizedMode,
+      details: { pushed: summary.pushed, pulled: summary.pulled },
+    });
+  }
 
   return summary;
 }
@@ -268,4 +275,85 @@ export function formatSyncTimestamp(isoString) {
   const date = new Date(isoString);
   if (Number.isNaN(date.getTime())) return isoString;
   return date.toLocaleString();
+}
+
+export function buildShopId(shopName, code) {
+  const slug = String(shopName || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const safeCode = String(code || "").replace(/\D/g, "");
+  return slug && safeCode ? `${slug}-${safeCode}` : slug || `shop-${safeCode}`;
+}
+
+export async function createRemoteShop({ shopName, code, ownerPin }) {
+  const shopId = buildShopId(shopName, code);
+  if (!shopId || !ownerPin) {
+    throw new Error("Shop name, code and owner PIN are required.");
+  }
+  const now = new Date().toISOString();
+  const shopRecord = {
+    shopId,
+    name: String(shopName).trim(),
+    ownerPin: String(ownerPin).trim(),
+    isActive: true,
+    createdAt: now,
+    updatedAt: now,
+    updatedByDeviceId: getDeviceId(),
+    updatedByDeviceLabel: getDeviceLabel(),
+    updatedByMode: "OWNER",
+  };
+  await setDoc(doc(remoteDb, "shops", shopId), shopRecord, { merge: true });
+  return shopRecord;
+}
+
+export async function listAllShops() {
+  const snap = await getDocs(collection(remoteDb, "shops"));
+  const shops = [];
+  for (const d of snap.docs) {
+    const data = d.data() || {};
+    shops.push({
+      ...data,
+      shopId: data.shopId || d.id,
+    });
+  }
+  shops.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+  return shops;
+}
+
+export async function setShopActiveStatus(shopId, isActive) {
+  if (!shopId) throw new Error("Missing shopId.");
+  await setDoc(
+    doc(remoteDb, "shops", shopId),
+    { isActive: Boolean(isActive), updatedAt: new Date().toISOString() },
+    { merge: true },
+  );
+}
+
+export async function updateShopPin(shopId, ownerPin) {
+  if (!shopId || !ownerPin) throw new Error("Missing shopId or PIN.");
+  await setDoc(
+    doc(remoteDb, "shops", shopId),
+    { ownerPin: String(ownerPin).trim(), updatedAt: new Date().toISOString() },
+    { merge: true },
+  );
+}
+
+export async function joinRemoteShop({ shopId, ownerPin }) {
+  const id = String(shopId || "").trim();
+  if (!id || !ownerPin) {
+    throw new Error("Shop ID and Owner PIN are required.");
+  }
+  const snap = await getDocs(collection(remoteDb, "shops"));
+  const match = snap.docs.find((d) => d.id === id);
+  if (!match) throw new Error(`Shop "${id}" not found.`);
+  const data = match.data() || {};
+  if (data.isActive === false) {
+    throw new Error("This shop has been suspended.");
+  }
+  if (String(data.ownerPin || "").trim() !== String(ownerPin).trim()) {
+    throw new Error("Incorrect Owner PIN for this shop.");
+  }
+  return { ...data, shopId: data.shopId || match.id };
 }

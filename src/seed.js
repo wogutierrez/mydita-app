@@ -1,15 +1,11 @@
-// Import our Dexie database instance so we can stock its drawers
 import { db } from "./db";
+import { withDeviceStamp } from "./deviceMeta";
 
-// Stock initial shop info and sample items ONLY when the tables are empty
 export async function seedDatabase() {
-  // Default shop ID used for multi-shop isolation
   const defaultShopId = "shop_local_01";
 
-  // 1. Check if we already have at least one shop saved
   const shopCount = await db.shops.count();
   if (shopCount === 0) {
-    // .add() puts a brand-new record into the "shops" drawer
     await db.shops.add({
       shopId: defaultShopId,
       name: "Mydita Tuck Shop",
@@ -18,12 +14,9 @@ export async function seedDatabase() {
     });
   }
 
-  // 2. Check if the "products" drawer is still empty so we don't add duplicates on refresh
   const productCount = await db.products.count();
   if (productCount === 0) {
-    // .bulkAdd() inserts a list of several items in one fast batch
-    // buyPrice = cost paid to supplier; sellPrice = retail price charged to customer
-    await db.products.bulkAdd([
+    const base = [
       {
         productId: "prod_01",
         shopId: defaultShopId,
@@ -68,6 +61,10 @@ export async function seedDatabase() {
         color: "bg-yellow-600 text-slate-900",
         stock: 15,
       },
-    ]);
+    ];
+
+    await db.products.bulkAdd(
+      base.map((p) => withDeviceStamp({ ...p, isDeleted: false }, "OWNER")),
+    );
   }
 }

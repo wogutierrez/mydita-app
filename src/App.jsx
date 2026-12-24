@@ -1,433 +1,359 @@
-import { useEffect, useState } from "react";
 import {
-  onAuthStateChanged,
-  signInWithEmailAndPassword,
-  signOut,
-} from "firebase/auth";
-import { auth } from "./firebase";
-import {
-  buildShopId,
-  clearRemoteShopTestData,
-  createRemoteShop,
-  formatSyncTimestamp,
-  listAllShops,
-  setShopActiveStatus,
-  updateShopPin,
-} from "./sync";
+  collection,
+  doc,
+  getDocs,
+  serverTimestamp,
+  setDoc,
+  writeBatch,
+} from "firebase/firestore";
+import { db } from "./db";
+import { remoteDb } from "./firebase";
+import { getDeviceId, getDeviceLabel } from "./deviceMeta";
 
-function generateShopCode() {
-  return String(Math.floor(100 + Math.random() * 900));
+const SYNC_TARGETS = [
+  { name: "products", table: db.products, keyField: "id" },
+  { name: "sales", table: db.sales, keyField: "transactionId" },
+  { name: "purchases", table: db.purchases, keyField: "purchaseId" },
+  { name: "expenses", table: db.expenses, keyField: "expenseId" },
+  { name: "cashLogs", table: db.cashLogs, keyField: "cashLogId" },
+];
+
+function toComparableTime(value) {
+  if (!value) return 0;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? 0 : parsed;
 }
 
-export default function Admin() {
-  const [user, setUser] = useState(null);
-  const [authReady, setAuthReady] = useState(false);
+function normalizeRemoteDoc(raw, keyField, docId) {
+  const data = { ...raw };
+  if (!data[keyField]) data[keyField] = docId;
+  if (data.serverSyncedAt && typeof data.serverSyncedAt.toDate === "function") {
+    data.serverSyncedAt = data.serverSyncedAt.toDate().toISOString();
+  }
+  return data;
+}
 
-  // Login state
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [authError, setAuthError] = useState("");
+async function syncCollectionTwoWay(shopId, target, mode) {
+  const { name, table, keyField } = target;
+  if (!table) return { pushed: 0, pulled: 0, skipped: 0 };
 
-  // Dashboard state
-  const [shops, setShops] = useState([]);
-  const [loadingShops, setLoadingShops] = useState(false);
-  const [statusMsg, setStatusMsg] = useState("");
+  const localRows = await table.where("shopId").equals(shopId).toArray();
+  const localById = new Map();
+  for (const row of localRows) {
+    const id = row[keyField];
+    if (id) localById.set(id, row);
+  }
 
-  // Create shop form
-  const [shopName, setShopName] = useState("");
-  const [shopCode, setShopCode] = useState(() => generateShopCode());
-  const [ownerPin, setOwnerPin] = useState("");
+  const colRef = collection(remoteDb, "shops", shopId, name);
+  const remoteSnap = await getDocs(colRef);
+  const remoteById = new Map();
+  for (const snapDoc of remoteSnap.docs) {
+    remoteById.set(
+      snapDoc.id,
+      normalizeRemoteDoc(snapDoc.data(), keyField, snapDoc.id),
+    );
+  }
 
-  // PIN reset inline input map: { [shopId]: newPin }
-  const [pinDrafts, setPinDrafts] = useState({});
+  let pushed = 0;
+  let pulled = 0;
+  let skipped = 0;
 
-  // Track which shop is currently clearing cloud data
-  const [clearingShopId, setClearingShopId] = useState("");
+  // 1. Collect rows to push
+  const toPush = [];
+  for (const [id, localRow] of localById.entries()) {
+    const remoteRow = remoteById.get(id);
+    const localTime = toComparableTime(localRow.updatedAt);
+    const remoteTime = remoteRow ? toComparableTime(remoteRow.updatedAt) : -1;
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
-      setAuthReady(true);
+    const shouldPush =
+      !remoteRow ||
+      localTime > remoteTime ||
+      (localTime === remoteTime &&
+        localRow.updatedByDeviceId &&
+        localRow.updatedByDeviceId !== remoteRow.updatedByDeviceId &&
+        localRow.updatedByDeviceId === getDeviceId());
+
+    if (shouldPush) {
+      toPush.push({ id, localRow });
+    } else {
+      skipped += 1;
+    }
+  }
+
+  // Push in batches of 400
+  for (let i = 0; i < toPush.length; i += 400) {
+    const batch = writeBatch(remoteDb);
+    const chunk = toPush.slice(i, i + 400);
+    for (const { id, localRow } of chunk) {
+      const payload = {
+        ...localRow,
+        shopId,
+        updatedAt: localRow.updatedAt || new Date().toISOString(),
+        updatedByDeviceId: localRow.updatedByDeviceId || getDeviceId(),
+        updatedByDeviceLabel: localRow.updatedByDeviceLabel || getDeviceLabel(),
+        updatedByMode: localRow.updatedByMode || mode,
+        serverSyncedAt: serverTimestamp(),
+      };
+      batch.set(doc(remoteDb, "shops", shopId, name, id), payload, {
+        merge: true,
+      });
+      pushed += 1;
+    }
+    await batch.commit();
+  }
+
+  // 2. Pull newer or locally-missing remote records (never prunes local)
+  const rowsToPutLocally = [];
+  for (const [id, remoteRow] of remoteById.entries()) {
+    const localRow = localById.get(id);
+    const remoteTime = toComparableTime(remoteRow.updatedAt);
+    const localTime = localRow ? toComparableTime(localRow.updatedAt) : -1;
+
+    if (!localRow || remoteTime > localTime) {
+      const { serverSyncedAt, ...clean } = remoteRow;
+      rowsToPutLocally.push({ ...clean, shopId });
+      pulled += 1;
+    }
+  }
+
+  if (rowsToPutLocally.length > 0) {
+    await table.bulkPut(rowsToPutLocally);
+  }
+
+  return { pushed, pulled, skipped };
+}
+
+export async function syncShopData(shopId, mode = "CLERK") {
+  if (!shopId) throw new Error("Missing shopId for sync.");
+
+  const normalizedMode = mode === "OWNER" ? "OWNER" : "CLERK";
+  const summary = {
+    shopId,
+    mode: normalizedMode,
+    syncedAt: new Date().toISOString(),
+    deviceId: getDeviceId(),
+    deviceLabel: getDeviceLabel(),
+    pushed: 0,
+    pulled: 0,
+    byCollection: {},
+  };
+
+  for (const target of SYNC_TARGETS) {
+    const result = await syncCollectionTwoWay(shopId, target, normalizedMode);
+    summary.byCollection[target.name] = result;
+    summary.pushed += result.pushed;
+    summary.pulled += result.pulled;
+  }
+
+  if (summary.pushed > 0 || summary.pulled > 0) {
+    await logAuditEvent(shopId, {
+      action: "SYNC_RUN",
+      mode: normalizedMode,
+      details: { pushed: summary.pushed, pulled: summary.pulled },
     });
-    return () => unsub();
-  }, []);
-
-  const refreshShops = async () => {
-    setLoadingShops(true);
-    try {
-      const list = await listAllShops();
-      setShops(list);
-    } catch (err) {
-      console.error("Load shops error:", err);
-      setStatusMsg(err.message || "Could not load shops.");
-    } finally {
-      setLoadingShops(false);
-    }
-  };
-
-  useEffect(() => {
-    if (user) {
-      refreshShops();
-    }
-  }, [user]);
-
-  const handleLogin = async (e) => {
-    e.preventDefault();
-    setAuthError("");
-    try {
-      await signInWithEmailAndPassword(auth, email.trim(), password);
-      setPassword("");
-    } catch (err) {
-      console.error("Admin login error:", err);
-      setAuthError("Invalid admin email or password.");
-    }
-  };
-
-  const handleCreateShop = async (e) => {
-    e.preventDefault();
-    setStatusMsg("");
-    try {
-      const created = await createRemoteShop({
-        shopName,
-        code: shopCode,
-        ownerPin,
-      });
-      setStatusMsg(
-        `Created "${created.name}" — ID: ${created.shopId} | PIN: ${created.ownerPin}`,
-      );
-      setShopName("");
-      setShopCode(generateShopCode());
-      setOwnerPin("");
-      await refreshShops();
-    } catch (err) {
-      setStatusMsg(err.message || "Could not create shop.");
-    }
-  };
-
-  const handleResetPin = async (shopId) => {
-    const nextPin = (pinDrafts[shopId] || "").trim();
-    if (!nextPin) {
-      setStatusMsg("Enter a new PIN before clicking Reset PIN.");
-      return;
-    }
-    try {
-      await updateShopPin(shopId, nextPin);
-      setPinDrafts((prev) => ({ ...prev, [shopId]: "" }));
-      setStatusMsg(`Updated PIN for ${shopId}.`);
-      await refreshShops();
-    } catch (err) {
-      setStatusMsg(err.message || "Could not update PIN.");
-    }
-  };
-
-  const handleToggleActive = async (shop) => {
-    const nextActive = shop.isActive === false;
-    try {
-      await setShopActiveStatus(shop.shopId, nextActive);
-      setStatusMsg(
-        `${shop.shopId} is now ${nextActive ? "ACTIVE" : "SUSPENDED"}.`,
-      );
-      await refreshShops();
-    } catch (err) {
-      setStatusMsg(err.message || "Could not update shop status.");
-    }
-  };
-
-  const handleClearShopData = async (shop) => {
-    const typedId = window.prompt(
-      `DANGER: This will permanently delete cloud sales, purchases, expenses, and cashLogs for "${shop.name || shop.shopId}".\n\nType the exact Shop ID (${shop.shopId}) to confirm:`,
-    );
-    if (typedId !== shop.shopId) {
-      setStatusMsg("Clear cancelled — Shop ID did not match.");
-      return;
-    }
-
-    const includeProducts = window.confirm(
-      "Also delete the PRODUCTS catalog for this shop?\n\nOK = Delete products too (full reset)\nCancel = Keep products, only wipe history",
-    );
-
-    const includeAuditLogs = window.confirm(
-      "Also delete AUDIT LOGS for this shop?\n\nOK = Delete audit logs too\nCancel = Keep audit logs",
-    );
-
-    setClearingShopId(shop.shopId);
-    setStatusMsg("");
-    try {
-      const deleted = await clearRemoteShopTestData(shop.shopId, {
-        includeProducts,
-        includeAuditLogs,
-      });
-      setStatusMsg(
-        `Cleared ${deleted} cloud record(s) from ${shop.shopId} (${
-          includeProducts ? "products deleted" : "products kept"
-        }, ${
-          includeAuditLogs ? "audit logs deleted" : "audit logs kept"
-        }). Remember to reset local data on shop devices so stale rows do not re-push.`,
-      );
-      await refreshShops();
-    } catch (err) {
-      console.error("Clear shop data error:", err);
-      setStatusMsg(err.message || "Could not clear shop data.");
-    } finally {
-      setClearingShopId("");
-    }
-  };
-
-  if (!authReady) {
-    return (
-      <div className="min-h-screen bg-slate-900 text-slate-300 flex items-center justify-center text-sm">
-        Loading admin console...
-      </div>
-    );
   }
 
-  if (!user) {
-    return (
-      <div className="min-h-screen bg-slate-900 text-slate-100 flex items-center justify-center p-4">
-        <form
-          onSubmit={handleLogin}
-          className="w-full max-w-sm rounded-2xl bg-slate-800 border border-slate-700 p-6 flex flex-col gap-3"
-        >
-          <div>
-            <h1 className="text-lg font-black text-amber-400">
-              Mydita POS Admin
-            </h1>
-            <p className="text-xs text-slate-400">
-              Escatega administrator sign-in
-            </p>
-          </div>
+  return summary;
+}
 
-          <input
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="Admin email"
-            required
-            className="rounded-xl bg-slate-900 border border-slate-600 px-3 py-2 text-sm"
-          />
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Password"
-            required
-            className="rounded-xl bg-slate-900 border border-slate-600 px-3 py-2 text-sm"
-          />
+export async function logAuditEvent(
+  shopId,
+  { action, mode = "CLERK", details = {} },
+) {
+  if (!shopId || !action) return null;
 
-          {authError && <p className="text-xs text-rose-400">{authError}</p>}
+  const now = new Date().toISOString();
+  const auditId = `AUD-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const entry = {
+    auditId,
+    shopId,
+    action,
+    mode,
+    deviceId: getDeviceId(),
+    deviceLabel: getDeviceLabel(),
+    createdAt: now,
+    updatedAt: now,
+    details,
+  };
 
-          <button
-            type="submit"
-            className="py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm"
-          >
-            Sign In
-          </button>
-
-          <a
-            href="/"
-            className="text-center text-xs text-slate-400 hover:text-slate-200 mt-1"
-          >
-            ← Back to Mydita POS
-          </a>
-        </form>
-      </div>
-    );
+  if (db.auditLogs) {
+    await db.auditLogs.put(entry);
   }
 
-  const previewId = shopName.trim() ? buildShopId(shopName, shopCode) : "";
+  try {
+    await setDoc(doc(remoteDb, "shops", shopId, "auditLogs", auditId), {
+      ...entry,
+      serverSyncedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn("Audit log remote write deferred:", err);
+  }
 
-  return (
-    <div className="min-h-screen bg-slate-900 text-slate-100 p-4 sm:p-6">
-      <div className="max-w-4xl mx-auto flex flex-col gap-4">
-        <header className="rounded-2xl bg-slate-800 border border-slate-700 p-4 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h1 className="text-base sm:text-lg font-black text-amber-400">
-              Mydita POS — Admin Control Panel
-            </h1>
-            <p className="text-xs text-slate-400">
-              Signed in as {user.email} • {shops.length} total shops
-            </p>
-          </div>
-          <div className="flex gap-2">
-            <a
-              href="/"
-              className="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-semibold"
-            >
-              Open POS
-            </a>
-            <button
-              type="button"
-              onClick={() => signOut(auth)}
-              className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 text-xs font-bold text-white"
-            >
-              Sign Out
-            </button>
-          </div>
-        </header>
+  return entry;
+}
 
-        {statusMsg && (
-          <div className="rounded-xl bg-slate-800 border border-emerald-700/60 px-4 py-2.5 text-xs text-emerald-300">
-            {statusMsg}
-          </div>
-        )}
+export async function auditShopSync(shopId) {
+  if (!shopId) throw new Error("Missing shopId for audit.");
 
-        {/* Create New Shop */}
-        <section className="rounded-2xl bg-slate-800 border border-slate-700 p-4 flex flex-col gap-3">
-          <h2 className="text-xs font-bold text-amber-400 uppercase tracking-wider">
-            Provision New Client Shop
-          </h2>
-          <form
-            onSubmit={handleCreateShop}
-            className="grid grid-cols-1 sm:grid-cols-4 gap-2"
-          >
-            <input
-              type="text"
-              value={shopName}
-              onChange={(e) => setShopName(e.target.value)}
-              placeholder="Shop name (e.g., Pulperia Conchita)"
-              className="sm:col-span-2 rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
-            />
-            <input
-              type="text"
-              inputMode="numeric"
-              value={shopCode}
-              onChange={(e) =>
-                setShopCode(e.target.value.replace(/\D/g, "").slice(0, 4))
-              }
-              placeholder="Code (489)"
-              className="rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs font-mono"
-            />
-            <input
-              type="text"
-              inputMode="numeric"
-              value={ownerPin}
-              onChange={(e) => setOwnerPin(e.target.value)}
-              placeholder="Initial Owner PIN"
-              className="rounded-lg bg-slate-900 border border-slate-600 px-3 py-2 text-xs"
-            />
-            <div className="sm:col-span-3 flex items-center text-[11px] text-slate-400">
-              {previewId ? (
-                <span>
-                  Shop ID:{" "}
-                  <strong className="font-mono text-slate-200">
-                    {previewId}
-                  </strong>
-                </span>
-              ) : (
-                <span>Enter a shop name to preview the generated ID.</span>
-              )}
-            </div>
-            <button
-              type="submit"
-              className="py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white"
-            >
-              Create Shop
-            </button>
-          </form>
-        </section>
+  const [
+    localProducts,
+    localSales,
+    localPurchases,
+    localExpenses,
+    localCashLogs,
+  ] = await Promise.all([
+    db.products.where("shopId").equals(shopId).toArray(),
+    db.sales.where("shopId").equals(shopId).toArray(),
+    db.purchases ? db.purchases.where("shopId").equals(shopId).toArray() : [],
+    db.expenses ? db.expenses.where("shopId").equals(shopId).toArray() : [],
+    db.cashLogs ? db.cashLogs.where("shopId").equals(shopId).toArray() : [],
+  ]);
 
-        {/* Shops Table */}
-        <section className="rounded-2xl bg-slate-800 border border-slate-700 p-4 flex flex-col gap-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xs font-bold text-sky-400 uppercase tracking-wider">
-              All Registered Shops
-            </h2>
-            <button
-              type="button"
-              onClick={refreshShops}
-              disabled={loadingShops}
-              className="px-2.5 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-[11px] font-semibold"
-            >
-              {loadingShops ? "Refreshing..." : "Refresh"}
-            </button>
-          </div>
+  const subcollections = [
+    "products",
+    "sales",
+    "purchases",
+    "expenses",
+    "cashLogs",
+    "auditLogs",
+  ];
+  const remoteCounts = {};
 
-          {shops.length === 0 ? (
-            <p className="text-xs text-slate-400">No shops registered yet.</p>
-          ) : (
-            <div className="space-y-2">
-              {shops.map((shop) => {
-                const isActive = shop.isActive !== false;
-                const isClearing = clearingShopId === shop.shopId;
-                return (
-                  <div
-                    key={shop.shopId}
-                    className="rounded-xl bg-slate-900/80 border border-slate-700 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-sm text-slate-100">
-                          {shop.name || shop.shopId}
-                        </span>
-                        <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                            isActive
-                              ? "bg-emerald-950 text-emerald-300"
-                              : "bg-rose-950 text-rose-300"
-                          }`}
-                        >
-                          {isActive ? "Active" : "Suspended"}
-                        </span>
-                      </div>
-                      <p className="text-slate-400 mt-0.5 font-mono text-[11px]">
-                        ID: {shop.shopId} • PIN: {shop.ownerPin || "—"}
-                      </p>
-                      <p className="text-slate-500 text-[11px]">
-                        Last sync:{" "}
-                        {shop.lastUpdated
-                          ? formatSyncTimestamp(shop.lastUpdated)
-                          : "Never"}
-                      </p>
-                    </div>
+  for (const name of subcollections) {
+    const snap = await getDocs(collection(remoteDb, "shops", shopId, name));
+    remoteCounts[name] = snap.size;
+  }
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        value={pinDrafts[shop.shopId] || ""}
-                        onChange={(e) =>
-                          setPinDrafts((prev) => ({
-                            ...prev,
-                            [shop.shopId]: e.target.value,
-                          }))
-                        }
-                        placeholder="New PIN"
-                        className="w-24 rounded-lg bg-slate-800 border border-slate-600 px-2 py-1.5 text-xs"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleResetPin(shop.shopId)}
-                        className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold"
-                      >
-                        Reset PIN
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleActive(shop)}
-                        className={`px-2.5 py-1.5 rounded-lg font-bold ${
-                          isActive
-                            ? "bg-rose-700 hover:bg-rose-600 text-white"
-                            : "bg-emerald-600 hover:bg-emerald-500 text-white"
-                        }`}
-                      >
-                        {isActive ? "Suspend" : "Activate"}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isClearing}
-                        onClick={() => handleClearShopData(shop)}
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-900 border border-rose-700/70 text-rose-300 font-bold disabled:opacity-50"
-                      >
-                        {isClearing ? "Clearing..." : "Clear Data"}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      </div>
-    </div>
+  return {
+    shopId,
+    local: {
+      products: localProducts.length,
+      sales: localSales.length,
+      purchases: localPurchases.length,
+      expenses: localExpenses.length,
+      cashLogs: localCashLogs.length,
+    },
+    remote: remoteCounts,
+  };
+}
+
+export async function clearRemoteShopTestData(
+  shopId,
+  { includeProducts = false, includeAuditLogs = false } = {},
+) {
+  if (!shopId) throw new Error("Missing shopId to clear.");
+
+  const collectionsToClear = ["sales", "purchases", "expenses", "cashLogs"];
+  if (includeProducts) collectionsToClear.push("products");
+  if (includeAuditLogs) collectionsToClear.push("auditLogs");
+
+  let deletedCount = 0;
+
+  for (const subcollectionName of collectionsToClear) {
+    const snap = await getDocs(
+      collection(remoteDb, "shops", shopId, subcollectionName),
+    );
+    if (snap.empty) continue;
+
+    const docs = snap.docs;
+    for (let i = 0; i < docs.length; i += 400) {
+      const batch = writeBatch(remoteDb);
+      const chunk = docs.slice(i, i + 400);
+      for (const d of chunk) {
+        batch.delete(d.ref);
+        deletedCount += 1;
+      }
+      await batch.commit();
+    }
+  }
+
+  return deletedCount;
+}
+
+export function formatSyncTimestamp(isoString) {
+  if (!isoString) return "Never";
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return isoString;
+  return date.toLocaleString();
+}
+
+export function buildShopId(shopName, code) {
+  const slug = String(shopName || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const safeCode = String(code || "").replace(/\D/g, "");
+  return slug && safeCode ? `${slug}-${safeCode}` : slug || `shop-${safeCode}`;
+}
+
+export async function createRemoteShop({ shopName, code, ownerPin }) {
+  const shopId = buildShopId(shopName, code);
+  if (!shopId || !ownerPin) {
+    throw new Error("Shop name, code and owner PIN are required.");
+  }
+  const now = new Date().toISOString();
+  const shopRecord = {
+    shopId,
+    name: String(shopName).trim(),
+    ownerPin: String(ownerPin).trim(),
+    isActive: true,
+    createdAt: now,
+    updatedAt: now,
+    updatedByDeviceId: getDeviceId(),
+    updatedByDeviceLabel: getDeviceLabel(),
+    updatedByMode: "OWNER",
+  };
+  await setDoc(doc(remoteDb, "shops", shopId), shopRecord, { merge: true });
+  return shopRecord;
+}
+
+export async function listAllShops() {
+  const snap = await getDocs(collection(remoteDb, "shops"));
+  const shops = [];
+  for (const d of snap.docs) {
+    const data = d.data() || {};
+    shops.push({
+      ...data,
+      shopId: data.shopId || d.id,
+    });
+  }
+  shops.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+  return shops;
+}
+
+export async function setShopActiveStatus(shopId, isActive) {
+  if (!shopId) throw new Error("Missing shopId.");
+  await setDoc(
+    doc(remoteDb, "shops", shopId),
+    { isActive: Boolean(isActive), updatedAt: new Date().toISOString() },
+    { merge: true },
   );
+}
+
+export async function updateShopPin(shopId, ownerPin) {
+  if (!shopId || !ownerPin) throw new Error("Missing shopId or PIN.");
+  await setDoc(
+    doc(remoteDb, "shops", shopId),
+    { ownerPin: String(ownerPin).trim(), updatedAt: new Date().toISOString() },
+    { merge: true },
+  );
+}
+
+export async function joinRemoteShop({ shopId, ownerPin }) {
+  const id = String(shopId || "").trim();
+  if (!id || !ownerPin) {
+    throw new Error("Shop ID and Owner PIN are required.");
+  }
+  const snap = await getDocs(collection(remoteDb, "shops"));
+  const match = snap.docs.find((d) => d.id === id);
+  if (!match) throw new Error(`Shop "${id}" not found.`);
+  const data = match.data() || {};
+  if (data.isActive === false) {
+    throw new Error("This shop has been suspended.");
+  }
+  if (String(data.ownerPin || "").trim() !== String(ownerPin).trim()) {
+    throw new Error("Incorrect Owner PIN for this shop.");
+  }
+  return { ...data, shopId: data.shopId || match.id };
 }
