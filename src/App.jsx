@@ -49,6 +49,13 @@ function PosApp() {
     async function initLocalDb() {
       try {
         await db.open();
+        // Remove any shops missing shopId (from old implicit schema)
+        const allShops = await db.shops.toArray();
+        for (const s of allShops) {
+          if (!s.shopId) {
+            await db.shops.delete(s.shopId ?? s.id);
+          }
+        }
         await seedDatabase();
 
         const shopsFromDb = await db.shops.toArray();
@@ -415,25 +422,22 @@ function PosApp() {
       name: shopData?.name || resolvedShopId,
     };
 
+    // Remove any stale row with this shopId OR old auto-increment id
     const existing = await db.shops
       .where("shopId")
       .equals(resolvedShopId)
       .first();
-
-    let savedRecord = normalizedShop;
     if (existing) {
-      await db.shops.put({ ...existing, ...normalizedShop });
-      savedRecord = { ...existing, ...normalizedShop };
-    } else {
-      await db.shops.put(normalizedShop);
-      savedRecord = normalizedShop;
+      await db.shops.delete(existing.shopId);
     }
 
-    localStorage.setItem("mydita_active_shop_id", savedRecord.shopId);
-    setActiveShop(savedRecord);
+    await db.shops.put(normalizedShop);
+
+    localStorage.setItem("mydita_active_shop_id", resolvedShopId);
+    setActiveShop(normalizedShop);
     setCart([]);
     setLastItemAdded(null);
-    return savedRecord.shopId;
+    return resolvedShopId;
   };
 
   const handleJoinShop = async (e) => {
