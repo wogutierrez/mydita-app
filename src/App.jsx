@@ -13,6 +13,23 @@ import {
 
 const DEFAULT_OWNER_PIN = "1234";
 
+const CATEGORIES = [
+  { id: "cat1", name: "Drinks", color: "bg-blue-600" },
+  { id: "cat2", name: "Snacks & Sweets", color: "bg-amber-600" },
+  { id: "cat3", name: "Bakery", color: "bg-orange-600" },
+  { id: "cat4", name: "Grains & Staples", color: "bg-emerald-600" },
+  {
+    id: "cat5",
+    name: "Cooking & Dairy",
+    color: "bg-yellow-600 text-slate-900",
+  },
+  { id: "cat6", name: "Canned Goods", color: "bg-teal-600" },
+  { id: "cat7", name: "Prepared Food", color: "bg-rose-600" },
+  { id: "cat8", name: "Meat & Fish", color: "bg-red-600" },
+  { id: "cat9", name: "Home & Cleaning", color: "bg-purple-600" },
+  { id: "cat10", name: "Personal Care", color: "bg-pink-600" },
+];
+
 function getCurrentMonthKey(isoOrDate = new Date()) {
   const d = new Date(isoOrDate);
   if (Number.isNaN(d.getTime())) return "1970-01";
@@ -549,7 +566,10 @@ function PosApp() {
 
   const handleSelectRestockProduct = (idStr) => {
     setSelectedProductId(idStr);
-    const found = shopProducts.find((p) => String(p.id) === String(idStr));
+    const found = shopProducts.find(
+      (p) =>
+        String(p.id) === String(idStr) || String(p.productId) === String(idStr),
+    );
     if (found) {
       setIntakeName(found.name);
       setIntakeCategory(found.category || CATEGORIES[0].name);
@@ -577,7 +597,9 @@ function PosApp() {
 
       if (intakeMode === "RESTOCK") {
         const existing = shopProducts.find(
-          (p) => String(p.id) === String(selectedProductId),
+          (p) =>
+            String(p.id) === String(selectedProductId) ||
+            String(p.productId) === String(selectedProductId),
         );
         if (!existing) {
           setIntakeStatus("Choose an existing product to restock.");
@@ -613,10 +635,22 @@ function PosApp() {
 
       await db.transaction("rw", tables, async () => {
         if (intakeMode === "RESTOCK") {
-          const current = await db.products.get(targetProductId);
-          const nextStock = (current?.stock ?? 0) + parsedQty;
+          let productRow = null;
+          if (targetProductId !== undefined && targetProductId !== null) {
+            productRow = await db.products.get(targetProductId);
+          }
+          if (!productRow && targetProductKey) {
+            productRow = await db.products
+              .where("productId")
+              .equals(targetProductKey)
+              .first();
+          }
+          if (!productRow) {
+            throw new Error("Product not found in local DB.");
+          }
+          const nextStock = (productRow.stock ?? 0) + parsedQty;
           await db.products.update(
-            targetProductId,
+            productRow.id,
             withDeviceStamp(
               {
                 stock: nextStock,
@@ -638,6 +672,7 @@ function PosApp() {
           await db.products.add(
             withDeviceStamp(
               {
+                id: generatedProductId,
                 shopId: currentShopId,
                 productId: generatedProductId,
                 name: targetName,
@@ -686,7 +721,9 @@ function PosApp() {
       );
     } catch (err) {
       console.error("Intake save error:", err);
-      setIntakeStatus("Could not save intake. Check Dexie schema.");
+      setIntakeStatus(
+        `Could not save intake: ${err?.message || "unknown error"}`,
+      );
     }
   };
 
@@ -918,7 +955,7 @@ function PosApp() {
           >
             <option value="">Select product to restock...</option>
             {shopProducts.map((p) => (
-              <option key={p.id} value={p.id}>
+              <option key={p.productId || p.id} value={p.productId || p.id}>
                 {p.name} (Stock: {p.stock ?? 0})
               </option>
             ))}
@@ -1008,7 +1045,10 @@ function PosApp() {
             </thead>
             <tbody>
               {shopProducts.map((p) => (
-                <tr key={p.id} className="border-b border-slate-800">
+                <tr
+                  key={p.productId || p.id}
+                  className="border-b border-slate-800"
+                >
                   <td className="py-1.5 font-medium">{p.name}</td>
                   <td className="py-1.5">{p.stock ?? 0}</td>
                   <td className="py-1.5">
@@ -1175,7 +1215,7 @@ function PosApp() {
                     onClick={handleClearSales}
                     className="w-full py-2.5 px-3 rounded-xl bg-rose-950/70 hover:bg-rose-900 border border-rose-800 text-left text-xs font-bold text-rose-200"
                   >
-                    Clear Sales (Device Only)
+                    Clear Sales (Sync Delete)
                   </button>
                   <button
                     type="button"
@@ -1243,7 +1283,7 @@ function PosApp() {
 
                   return (
                     <button
-                      key={item.id}
+                      key={item.id ?? item.productId}
                       disabled={isOutOfStock}
                       onClick={() => {
                         if (currentView === "CATEGORIES") {
@@ -1550,13 +1590,19 @@ function PosApp() {
                         await db.sales.add(receipt);
 
                         for (const soldItem of receiptItems) {
-                          const productRecord =
-                            soldItem.id !== undefined
-                              ? await db.products.get(soldItem.id)
-                              : await db.products
-                                  .where("productId")
-                                  .equals(soldItem.productId)
-                                  .first();
+                          let productRecord = null;
+                          if (
+                            soldItem.id !== undefined &&
+                            soldItem.id !== null
+                          ) {
+                            productRecord = await db.products.get(soldItem.id);
+                          }
+                          if (!productRecord && soldItem.productId) {
+                            productRecord = await db.products
+                              .where("productId")
+                              .equals(soldItem.productId)
+                              .first();
+                          }
 
                           if (productRecord) {
                             const currentStock =
@@ -2033,23 +2079,6 @@ function PosApp() {
     </div>
   );
 }
-
-const CATEGORIES = [
-  { id: "cat1", name: "Drinks", color: "bg-blue-600" },
-  { id: "cat2", name: "Snacks & Sweets", color: "bg-amber-600" },
-  { id: "cat3", name: "Bakery", color: "bg-orange-600" },
-  { id: "cat4", name: "Grains & Staples", color: "bg-emerald-600" },
-  {
-    id: "cat5",
-    name: "Cooking & Dairy",
-    color: "bg-yellow-600 text-slate-900",
-  },
-  { id: "cat6", name: "Canned Goods", color: "bg-teal-600" },
-  { id: "cat7", name: "Prepared Food", color: "bg-rose-600" },
-  { id: "cat8", name: "Meat & Fish", color: "bg-red-600" },
-  { id: "cat9", name: "Home & Cleaning", color: "bg-purple-600" },
-  { id: "cat10", name: "Personal Care", color: "bg-pink-600" },
-];
 
 export default function App() {
   const isAdminRoute =
